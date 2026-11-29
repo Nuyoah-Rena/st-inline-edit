@@ -1487,6 +1487,7 @@ ${escapeHtml(rawResultText)}</textarea>
                     .l3-mode-tag b { color:var(--SmartThemeEmColor); opacity:1; font-weight:600; }
                     
                     .l3-content { background:color-mix(in srgb, var(--SmartThemeBodyColor) 4%, transparent); border-radius:10px; padding:14px; font-size:13.5px; line-height:1.75; max-height:240px; overflow-y:auto; word-break:break-word; color:var(--SmartThemeBodyColor); margin-bottom:12px; }
+                    .l3-content q::before, .l3-content q::after { content: ""; }
                     .l3-content.raw-mode { font-family: "SF Mono", "Menlo", "Consolas", monospace; white-space:pre-wrap; }
                     
                     /* 👑 解决问题1：全新的块级 Diff 样式，绝不破坏排版！ */
