@@ -1917,6 +1917,15 @@ ${escapeHtml(rawResultText)}</textarea>
 
                     .diff-hl-del { background:rgba(225,29,72,0.16); color:#e11d48; text-decoration:line-through; text-decoration-color:rgba(225,29,72,0.75); text-decoration-thickness:1.5px; border-radius:3px; padding:0 2px; }
                     .diff-hl-add { background:rgba(16,185,129,0.18); color:#10b981; font-weight:700; border-radius:3px; padding:0 2px; }
+                                        .l3-typo { overflow:hidden; max-height:0; opacity:0; padding:0 2px; transition:max-height 0.3s ease, opacity 0.25s ease, padding 0.3s ease; }
+                    .l3-typo.is-open { max-height:120px; opacity:1; padding:10px 2px 2px; }
+                    .l3-typo-row { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+                    .l3-typo-label { flex:0 0 auto; font-size:12px; color:var(--SmartThemeBodyColor); opacity:0.7; }
+                    .l3-typo-row input[type="range"] { flex:1; min-width:0; }
+                    .l3-typo-num { flex:0 0 auto; width:58px; background:color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:4px 6px; color:var(--SmartThemeBodyColor); font-size:13px; text-align:center; outline:none; font-family:inherit; -moz-appearance:textfield; }
+                    .l3-typo-num:focus { border-color:var(--SmartThemeEmColor); }
+                    .l3-typo-num::-webkit-outer-spin-button, .l3-typo-num::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+                    
                 </style>
                 <div id="tank-detail-view" class="l3-shell">
                     <div class="l3-header">
@@ -1925,6 +1934,10 @@ ${escapeHtml(rawResultText)}</textarea>
                             <span class="floor-info">第 ${mesid} 楼 · 历史记录 ${snapIdx + 1}</span>
                         </div>
                         <div class="l3-tools">
+                                                    <button id="tank-l3-typo-btn" class="icon-btn" title="字号与行距">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                            </button>
+                            
                             <button id="tank-l3-toggle" class="icon-btn is-active" title="关闭 Preview (显示源码)">
                                 <div class="small-circle"></div>
                             </button>
@@ -1936,7 +1949,19 @@ ${escapeHtml(rawResultText)}</textarea>
                             </button>
                         </div>
                     </div>
-
+                    <div id="tank-l3-typo" class="l3-typo">
+                        <div class="l3-typo-row">
+                            <span class="l3-typo-label">字号</span>
+                            <input id="tank-fs-range" type="range" min="10" max="24" step="0.5">
+                            <input id="tank-fs-num" class="l3-typo-num" type="number" min="10" max="24" step="0.5" inputmode="decimal">
+                        </div>
+                        <div class="l3-typo-row">
+                            <span class="l3-typo-label">行距</span>
+                            <input id="tank-lh-range" type="range" min="1" max="3" step="0.05">
+                            <input id="tank-lh-num" class="l3-typo-num" type="number" min="1" max="3" step="0.05" inputmode="decimal">
+                        </div>
+                    </div>
+                    
                     <div class="l3-subbar">
                         <span class="l3-mode-tag" id="tank-mode-text">模式：<b>Preview</b></span>
                         <div style="display:flex; align-items:center; gap:2px;">
@@ -2092,6 +2117,54 @@ ${escapeHtml(rawResultText)}</textarea>
                     $detailView.find('#tank-mode-text').html(isPreview ? '模式：<b>Preview</b>' : '模式：<b>Raw Text</b>');
                     clearSearch();
                     renderCurrentView();
+                });
+                                // ⚙️ 字号 / 行距调节（数值在本页面内记住，刷新页面后恢复默认）
+                window.nuyoahL3Typo = window.nuyoahL3Typo || { fs: 13.5, lh: 1.75 };
+                const _typo = window.nuyoahL3Typo;
+                function _applyTypo() {
+                    $content.css({ 'font-size': _typo.fs + 'px', 'line-height': _typo.lh });
+                }
+                function _bindTypo(key, rangeSel, numSel, min, max) {
+                    const $range = $detailView.find(rangeSel);
+                    const $num = $detailView.find(numSel);
+                    $range.val(_typo[key]);
+                    $num.val(_typo[key]);
+                    // 拖滑动条：数值框跟着变
+                    $range.on('input', function() {
+                        _typo[key] = parseFloat(this.value);
+                        $num.val(_typo[key]);
+                        _applyTypo();
+                    });
+                    // 手动输入：输到合法范围内就实时生效，输一半（空、超范围）先不动
+                    $num.on('input', function() {
+                        const v = parseFloat(this.value);
+                        if (isNaN(v) || v < min || v > max) return;
+                        _typo[key] = v;
+                        $range.val(v);
+                        _applyTypo();
+                    });
+                    // 输完离开输入框：超范围夹回边界，空值恢复当前值
+                    $num.on('change', function() {
+                        let v = parseFloat(this.value);
+                        if (isNaN(v)) v = _typo[key];
+                        v = Math.min(max, Math.max(min, v));
+                        _typo[key] = v;
+                        $num.val(v);
+                        $range.val(v);
+                        _applyTypo();
+                    });
+                }
+                _bindTypo('fs', '#tank-fs-range', '#tank-fs-num', 10, 24);
+                _bindTypo('lh', '#tank-lh-range', '#tank-lh-num', 1, 3);
+                _applyTypo();
+
+                // ⚙️ 齿轮：展开 / 收起调节面板
+                $detailView.find('#tank-l3-typo-btn').on('click', function(e) {
+                    e.stopPropagation();
+                    const $panel = $detailView.find('#tank-l3-typo');
+                    const open = !$panel.hasClass('is-open');
+                    $panel.toggleClass('is-open', open);
+                    $(this).toggleClass('is-active', open);
                 });
 
                 // 🖍️ 荧光笔开关：开灯=新旧对比卡片，关灯=纯净历史版本
