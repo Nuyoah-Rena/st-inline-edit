@@ -113,6 +113,11 @@ jQuery(() => {
         } else if (typeof window.parent.updateMessageBlock === 'function') {
             window.parent.updateMessageBlock(mesid, targetMsg);
         }
+        // 📣 跟酒馆原生编辑一样广播 MESSAGE_UPDATED，让柏宝绘等插件把这一楼的图片重新挂回来
+        try {
+            const _ctx = SillyTavern.getContext();
+            await _ctx.eventSource.emit(_ctx.eventTypes.MESSAGE_UPDATED, mesid);
+        } catch (e) {}
 
         setTimeout(() => {
             const $newDetails = $parentDoc.find(`.mes[mesid="${mesid}"]`).find('details');
