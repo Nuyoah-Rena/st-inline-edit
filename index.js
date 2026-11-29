@@ -119,21 +119,6 @@ jQuery(() => {
             openIndexes.forEach(idx => { if ($newDetails[idx]) $newDetails[idx].open = true; });
             $parentDoc.find('#chat').scrollTop(scrollBefore);
         }, 150);
-                // 📱 iOS 键盘兜底：没收键盘就点保存时，键盘收起动画比上面 150ms 的恢复更晚结束，会把位置顶歪；
-        //    这里监听可视区域变化，等键盘彻底收完再把滚动位置按一次（没弹键盘就不会触发，1.5 秒后自动撤掉监听）
-        const _vv = window.parent.visualViewport;
-        if (_vv) {
-            let _settleTimer = null;
-            const _onVvResize = () => {
-                clearTimeout(_settleTimer);
-                _settleTimer = setTimeout(() => {
-                    _vv.removeEventListener('resize', _onVvResize);
-                    $parentDoc.find('#chat').scrollTop(scrollBefore);
-                }, 120);
-            };
-            _vv.addEventListener('resize', _onVvResize);
-            setTimeout(() => _vv.removeEventListener('resize', _onVvResize), 1500);
-        }
 
         return true;
     }
