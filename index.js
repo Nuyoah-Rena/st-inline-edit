@@ -2820,13 +2820,15 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         }
 
         if (!isError) {
-            // 展開 / 折疊替換欄（折疊保留所有已標紅項目到點確認）
+// 展開 / 折疊替換欄（折疊時切回選詞編輯框，並保留所有已標紅項目到點確認）
             $replaceBtn.on('click', (e) => {
                 e.stopPropagation();
                 isReplaceBarOpen = !isReplaceBarOpen;
                 $replaceBar.toggleClass('is-open', isReplaceBarOpen);
                 $replaceBtn.toggleClass('is-active', isReplaceBarOpen);
-                if (isReplaceBarOpen && !$repFind.val()) {
+                if (!isReplaceBarOpen && isPreviewMode) {
+                    setPreviewMode(false);
+                } else if (isReplaceBarOpen && !$repFind.val()) {
                     setTimeout(() => $repFind.focus(), 50);
                 }
             });
