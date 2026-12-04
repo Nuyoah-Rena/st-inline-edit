@@ -3292,7 +3292,33 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 refreshPreviewHighlights(false);
                 refreshReplaceUI();
             });
-
+// 📱 手機端防點歪磁吸：點在高亮周圍 14px 內也能自動命中最近的高亮
+            $fullPreview.on('click', function(e) {
+                if ($(e.target).closest('.tank-rep-hit, summary').length) return;
+                const hits = this.querySelectorAll('.tank-rep-hit');
+                if (!hits.length) return;
+                const x = e.clientX, y = e.clientY;
+                let nearestEl = null;
+                let minDist = 14; // 磁吸半徑，覺得還想更寬鬆可改成 18
+                for (const el of hits) {
+                    for (const rect of el.getClientRects()) {
+                        if (rect.width === 0 && rect.height === 0) continue;
+                        const dx = x < rect.left ? rect.left - x : (x > rect.right ? x - rect.right : 0);
+                        const dy = y < rect.top ? rect.top - y : (y > rect.bottom ? y - rect.bottom : 0);
+                        const dist = Math.hypot(dx, dy);
+                        if (dist < minDist) {
+                            minDist = dist;
+                            nearestEl = el;
+                        }
+                    }
+                }
+                if (nearestEl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    $(nearestEl).trigger('click');
+                }
+            });
+            
             // 防止誤點預覽框裡的超鏈接跳轉頁面
             $fullPreview.on('click', 'a', (e) => { e.preventDefault(); });
 
@@ -3577,23 +3603,27 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     user-select: none;
                 }
                 .tank-full-preview.mes_text {
-                    padding: 12px !important;
-                    margin: 0 !important;
-                    max-width: none !important;
-                    width: 100% !important;
-                    overflow-y: auto !important;
+                 padding: 12px !important;
+                 margin: 0 !important;
+                 max-width: none !important;
+                 width: 100% !important;
+                 overflow-y: auto !important;
+                 font-size: 15.5px !important;
+                 line-height: 1.9 !important;
+                 touch-action: manipulation;
                 }
                 .tank-full-preview > :first-child { margin-top: 0; }
                 .tank-full-preview > :last-child { margin-bottom: 0; }
                 .tank-full-preview q::before, .tank-full-preview q::after { content: ""; }
                 .tank-rep-hit {
-                    background: #ffffff !important;
-                    color: #111827 !important;
-                    border-radius: 3px;
-                    padding: 0 2px;
-                    cursor: pointer;
-                    transition: background-color 0.12s ease;
-                }
+                 background: #ffffff !important;
+                 color: #111827 !important;
+                 border-radius: 4px;
+                 padding: 3px 5px;
+                 cursor: pointer;
+                 touch-action: manipulation;
+                 transition: background-color 0.12s ease;
+             }
                 .tank-rep-hit.is-current {
                     background: #facc15 !important;
                     color: #111827 !important;
