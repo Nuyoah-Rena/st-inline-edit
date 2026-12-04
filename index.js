@@ -113,6 +113,7 @@ jQuery(() => {
         } else if (typeof window.parent.updateMessageBlock === 'function') {
             window.parent.updateMessageBlock(mesid, targetMsg);
         }
+
         // 📣 跟酒馆原生编辑一样广播 MESSAGE_UPDATED，让柏宝绘等插件把这一楼的图片重新挂回来
         try {
             const _ctx = SillyTavern.getContext();
@@ -1362,6 +1363,7 @@ jQuery(() => {
         // 🧹 扫把按钮：有历史按钮时排在它左边，没有时自己站到最右上角
         const broomRight = hasHistory ? 59 : 15;
         const broomBtnUI = isError ? '' : `<div id="tank-clear-btn" title="清空编辑框（不会保存）" style="position:absolute; top:15px; right:${broomRight}px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; z-index:100; transition:all 0.2s; user-select:none;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="position:relative; top:-1px;"><path d="M18.2 4L15.4 10.4"/><path d="M11.2 12.7C12.2 8.4 19 10.3 18.2 14.6Z"/><path d="M11.2 12.7Q8.8 15.1 5.8 16.9Q11.2 19.6 16.4 20.1Q18.6 17.7 18.2 14.6"/><path d="M10.1 18.7L11.7 16.3M13.5 19.6L15 17.2"/><path fill="currentColor" stroke="none" d="M9 3.9Q9.7 5.4 11.2 6.1Q9.7 6.8 9 8.3Q8.3 6.8 6.8 6.1Q8.3 5.4 9 3.9ZM6.25 8.3Q6.72 9.28 7.7 9.75Q6.72 10.22 6.25 11.2Q5.78 10.22 4.8 9.75Q5.78 9.28 6.25 8.3Z"/></svg></div>`;
+
         // 🔁 替换按钮：排在扫把左边（扫把位置 + 44px）
         const replaceRight = broomRight + 44;
         const replaceBtnUI = isError ? '' : `<div id="tank-replace-btn" title="替换文字（找 → 换成）" style="position:absolute; top:15px; right:${replaceRight}px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; z-index:100; transition:all 0.2s; user-select:none;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4a2 2 0 0 1 2-2"/><path d="M16 10a2 2 0 0 1-2-2"/><path d="M20 2a2 2 0 0 1 2 2"/><path d="M22 8a2 2 0 0 1-2 2"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a3 3 0 0 1 3-3h1"/><rect x="2" y="14" width="8" height="8" rx="2"/></svg></div>`;
@@ -1943,7 +1945,7 @@ ${escapeHtml(rawResultText)}</textarea>
 
                     .diff-hl-del { background:rgba(225,29,72,0.16); color:#e11d48; text-decoration:line-through; text-decoration-color:rgba(225,29,72,0.75); text-decoration-thickness:1.5px; border-radius:3px; padding:0 2px; }
                     .diff-hl-add { background:rgba(16,185,129,0.18); color:#10b981; font-weight:700; border-radius:3px; padding:0 2px; }
-                                        .l3-typo { overflow:hidden; max-height:0; opacity:0; padding:0 2px; transition:max-height 0.3s ease, opacity 0.25s ease, padding 0.3s ease; }
+                    .l3-typo { overflow:hidden; max-height:0; opacity:0; padding:0 2px; transition:max-height 0.3s ease, opacity 0.25s ease, padding 0.3s ease; }
                     .l3-typo.is-open { max-height:120px; opacity:1; padding:10px 2px 2px; }
                     .l3-typo-row { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
                     .l3-typo-label { flex:0 0 auto; font-size:12px; color:var(--SmartThemeBodyColor); opacity:0.7; }
@@ -1951,7 +1953,6 @@ ${escapeHtml(rawResultText)}</textarea>
                     .l3-typo-num { flex:0 0 auto; width:58px; background:color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:4px 6px; color:var(--SmartThemeBodyColor); font-size:13px; text-align:center; outline:none; font-family:inherit; -moz-appearance:textfield; }
                     .l3-typo-num:focus { border-color:var(--SmartThemeEmColor); }
                     .l3-typo-num::-webkit-outer-spin-button, .l3-typo-num::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
-                    
                 </style>
                 <div id="tank-detail-view" class="l3-shell">
                     <div class="l3-header">
@@ -1960,10 +1961,9 @@ ${escapeHtml(rawResultText)}</textarea>
                             <span class="floor-info">第 ${mesid} 楼 · 历史记录 ${snapIdx + 1}</span>
                         </div>
                         <div class="l3-tools">
-                                                    <button id="tank-l3-typo-btn" class="icon-btn" title="字号与行距">
+                            <button id="tank-l3-typo-btn" class="icon-btn" title="字号与行距">
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
                             </button>
-                            
                             <button id="tank-l3-toggle" class="icon-btn is-active" title="关闭 Preview (显示源码)">
                                 <div class="small-circle"></div>
                             </button>
@@ -1975,6 +1975,7 @@ ${escapeHtml(rawResultText)}</textarea>
                             </button>
                         </div>
                     </div>
+
                     <div id="tank-l3-typo" class="l3-typo">
                         <div class="l3-typo-row">
                             <span class="l3-typo-label">字号</span>
@@ -1987,7 +1988,7 @@ ${escapeHtml(rawResultText)}</textarea>
                             <input id="tank-lh-num" class="l3-typo-num" type="number" min="1" max="3" step="0.05" inputmode="decimal">
                         </div>
                     </div>
-                    
+
                     <div class="l3-subbar">
                         <span class="l3-mode-tag" id="tank-mode-text">模式：<b>Preview</b></span>
                         <div style="display:flex; align-items:center; gap:2px;">
@@ -2144,7 +2145,8 @@ ${escapeHtml(rawResultText)}</textarea>
                     clearSearch();
                     renderCurrentView();
                 });
-                                // ⚙️ 字号 / 行距调节（数值在本页面内记住，刷新页面后恢复默认）
+
+                // ⚙️ 字号 / 行距调节（数值在本页面内记住，刷新页面后恢复默认）
                 window.nuyoahL3Typo = window.nuyoahL3Typo || { fs: 13.5, lh: 1.75 };
                 const _typo = window.nuyoahL3Typo;
                 function _applyTypo() {
@@ -2499,7 +2501,9 @@ ${escapeHtml(rawResultText)}</textarea>
             e.stopPropagation();
             $editor.val('').trigger('input').focus();
         });
-// 🔁 替换栏：点「找到 N 处」进入挑选模式 —— 黄色=没换，点一下变红=换成新字（预览），再点红色=换回原字
+
+        // 🔁 全楼替换：点「找到 N 处」进入挑选模式 —— 黄色=没换，点一下变红=换成新字（预览），再点红色=换回原字
+        //    进入挑选时把「整楼」内容换进编辑框、保存范围改成整楼（划词段的手改先并进去）；
         //    每点一下都把结果写回编辑框（编辑框只是暂时藏起来），只有点「确认」才走原本的保存流程真正改字
         const $replaceBar = $mask.find('#tank-replace-bar');
         const $findInput = $mask.find('#tank-find-input');
@@ -2516,6 +2520,9 @@ ${escapeHtml(rawResultText)}</textarea>
         });
 
         let _pickMode = false;
+        let _fullScope = false;   // 编辑框现在装的是不是整楼
+        let _chunkBackup = null;  // 切到整楼前的划词段（一处没换就退回来）
+        let _fullBase = '';       // 刚切到整楼时的内容（判断有没有换过）
         let _segs = [];   // 挑选模式的分段：{ text } = 普通文字；{ find, on } = 命中处（on = 已点成红色）
         let _cur = -1;    // 上一处 / 下一处 当前停在第几处
 
@@ -2534,6 +2541,21 @@ ${escapeHtml(rawResultText)}</textarea>
             if (i < text.length) segs.push({ text: text.slice(i) });
             return segs;
         }
+        // 把划词段的手改并进整楼，再按原本规则把整楼打包（长网址/图片收成隐形标记）
+        function _mergeChunkToFull() {
+            let detok = $editor.val();
+            for (const [tokenId, part] of extractObj.tokens.entries()) {
+                if (!detok.includes(tokenId)) return null;   // 划词段里删了标记，交给用户先处理
+                detok = detok.split(tokenId).join(part);
+            }
+            const merged = rawText.substring(0, extractObj.start) + detok + rawText.substring(extractObj.end);
+            return packageResult(merged, 0, merged.length);
+        }
+        const _fullTextNow = () => {
+            if (_fullScope) return $editor.val();
+            const full = _mergeChunkToFull();
+            return full ? full.text : $editor.val();
+        };
         const _hits = () => _segs.filter(s => s.find !== undefined);
         const _joined = () => _segs.map(s => (s.find === undefined ? s.text : (s.on ? $replInput.val() : s.find))).join('');
 
@@ -2543,7 +2565,7 @@ ${escapeHtml(rawResultText)}</textarea>
                 $replCountBtn.text(`已换 ${hits.filter(s => s.on).length} / ${hits.length} 处`);
                 return;
             }
-            const n = _buildSegs($editor.val(), $findInput.val()).filter(s => s.find !== undefined).length;
+            const n = _buildSegs(_fullTextNow(), $findInput.val()).filter(s => s.find !== undefined).length;
             $replCountBtn.text(`找到 ${n} 处`);
             $replCountBtn.add($replAllBtn).prop('disabled', n === 0).css('opacity', n === 0 ? 0.4 : 1);
         }
@@ -2569,6 +2591,21 @@ ${escapeHtml(rawResultText)}</textarea>
         }
 
         function _enterPick() {
+            if (!_fullScope) {
+                const full = _mergeChunkToFull();
+                if (!full) { window.parent.alert('⚠️ 划词这段里删掉了 [🔗隐形网址] 标记，请先补回或直接确认保存，再用全楼替换。'); return; }
+                if (!_buildSegs(full.text, $findInput.val()).some(s => s.find !== undefined)) return;
+                _chunkBackup = { editorVal: $editor.val(), text: extractObj.text, tokens: extractObj.tokens, start: extractObj.start, end: extractObj.end, rawChunk: extractObj.rawChunk };
+                // 偷用编辑框：保存范围改成整楼，确认时原本的检查/回填/快照照常工作
+                extractObj.text = full.text;
+                extractObj.tokens = full.tokens;
+                extractObj.start = 0;
+                extractObj.end = rawText.length;
+                extractObj.rawChunk = rawText;
+                $editor.val(full.text);
+                _fullBase = full.text;
+                _fullScope = true;
+            }
             _segs = _buildSegs($editor.val(), $findInput.val());
             if (!_hits().length) return;
             _pickMode = true;
@@ -2590,6 +2627,13 @@ ${escapeHtml(rawResultText)}</textarea>
             $editor.show();
             $replPrev.add($replNext).hide();
             $replCountBtn.css({ color: 'var(--SmartThemeBodyColor)', 'border-color': 'var(--SmartThemeBorderColor)' });
+            // 一处都没换：退回划词段（手改还在）；换过就留在整楼
+            if (_fullScope && $editor.val() === _fullBase && _chunkBackup) {
+                Object.assign(extractObj, { text: _chunkBackup.text, tokens: _chunkBackup.tokens, start: _chunkBackup.start, end: _chunkBackup.end, rawChunk: _chunkBackup.rawChunk });
+                $editor.val(_chunkBackup.editorVal);
+                _fullScope = false;
+                _chunkBackup = null;
+            }
             _refreshCount();
         }
 
@@ -2655,7 +2699,7 @@ ${escapeHtml(rawResultText)}</textarea>
             _hits().forEach(s => { s.on = true; });
             _renderPreview();
         });
-        
+
         $mask.find('#tank-cancel-btn').on('click', () => $mask.remove());
 
         if (!isError) {
