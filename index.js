@@ -1362,6 +1362,25 @@ jQuery(() => {
         // 🧹 扫把按钮：有历史按钮时排在它左边，没有时自己站到最右上角
         const broomRight = hasHistory ? 59 : 15;
         const broomBtnUI = isError ? '' : `<div id="tank-clear-btn" title="清空编辑框（不会保存）" style="position:absolute; top:15px; right:${broomRight}px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; z-index:100; transition:all 0.2s; user-select:none;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="position:relative; top:-1px;"><path d="M18.2 4L15.4 10.4"/><path d="M11.2 12.7C12.2 8.4 19 10.3 18.2 14.6Z"/><path d="M11.2 12.7Q8.8 15.1 5.8 16.9Q11.2 19.6 16.4 20.1Q18.6 17.7 18.2 14.6"/><path d="M10.1 18.7L11.7 16.3M13.5 19.6L15 17.2"/><path fill="currentColor" stroke="none" d="M9 3.9Q9.7 5.4 11.2 6.1Q9.7 6.8 9 8.3Q8.3 6.8 6.8 6.1Q8.3 5.4 9 3.9ZM6.25 8.3Q6.72 9.28 7.7 9.75Q6.72 10.22 6.25 11.2Q5.78 10.22 4.8 9.75Q5.78 9.28 6.25 8.3Z"/></svg></div>`;
+        // 🔁 替换按钮：排在扫把左边（扫把位置 + 44px）
+        const replaceRight = broomRight + 44;
+        const replaceBtnUI = isError ? '' : `<div id="tank-replace-btn" title="替换文字（找 → 换成）" style="position:absolute; top:15px; right:${replaceRight}px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; z-index:100; transition:all 0.2s; user-select:none;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4a2 2 0 0 1 2-2"/><path d="M16 10a2 2 0 0 1-2-2"/><path d="M20 2a2 2 0 0 1 2 2"/><path d="M22 8a2 2 0 0 1-2 2"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a3 3 0 0 1 3-3h1"/><rect x="2" y="14" width="8" height="8" rx="2"/></svg></div>`;
+        const replaceBarUI = isError ? '' : `
+                <div id="tank-replace-bar" style="display:none; flex-direction:column; gap:8px; margin-top:10px;">
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <input id="tank-find-input" type="text" placeholder="找" autocomplete="off" style="flex:1; min-width:0; margin:0; background:transparent; border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:6px 10px; color:var(--SmartThemeBodyColor); font-size:14px; outline:none;">
+                        <span style="opacity:0.6; color:var(--SmartThemeBodyColor);">→</span>
+                        <input id="tank-repl-input" type="text" placeholder="换成（留空 = 删除）" autocomplete="off" style="flex:1; min-width:0; margin:0; background:transparent; border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:6px 10px; color:var(--SmartThemeBodyColor); font-size:14px; outline:none;">
+                    </div>
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                        <button id="tank-replace-count" title="点我进入/退出挑选模式" style="margin:0; background:transparent; color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 12px; border-radius:8px; cursor:pointer; font-size:13px;">找到 0 处</button>
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <button id="tank-replace-prev" title="上一处" style="display:none; margin:0; background:transparent; color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 10px; border-radius:8px; cursor:pointer; font-size:13px;">‹</button>
+                            <button id="tank-replace-next" title="下一处" style="display:none; margin:0; background:transparent; color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 10px; border-radius:8px; cursor:pointer; font-size:13px;">›</button>
+                            <button id="tank-replace-all" style="margin:0; background:transparent; color:var(--SmartThemeEmColor); border:1px solid var(--SmartThemeEmColor); padding:4px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:bold;">全部替换</button>
+                        </div>
+                    </div>
+                </div>`;
 
         const $mask = $(`
 
@@ -1369,10 +1388,12 @@ jQuery(() => {
             <div style="position:relative; width:90%; max-width:500px; background:var(--SmartThemeBlurTintColor); border:2px solid var(--SmartThemeBorderColor); border-radius:15px; backdrop-filter:blur(10px); padding:20px; box-shadow:0 10px 40px var(--black50a); display:flex; flex-direction:column; gap:15px;">
                 
                 ${historyBtnUI}
+                ${replaceBtnUI}
                 ${broomBtnUI}
 
                 <div style="font-size:13px; font-weight:bold; opacity:0.7;color:var(--SmartThemeEmColor);">💌 Nuyoah | 第 ${mesid} 楼</div>
                 ${warningUI}
+                ${replaceBarUI}
                 <textarea id="st-tank-editor" style="width:100%; background:var(--SmartThemeBlurTintColor); color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:12px; font-size:14px; line-height:1.6; outline:none; resize:none; font-family:inherit;">
 ${escapeHtml(rawResultText)}</textarea>
                 
@@ -2478,7 +2499,163 @@ ${escapeHtml(rawResultText)}</textarea>
             e.stopPropagation();
             $editor.val('').trigger('input').focus();
         });
+// 🔁 替换栏：点「找到 N 处」进入挑选模式 —— 黄色=没换，点一下变红=换成新字（预览），再点红色=换回原字
+        //    每点一下都把结果写回编辑框（编辑框只是暂时藏起来），只有点「确认」才走原本的保存流程真正改字
+        const $replaceBar = $mask.find('#tank-replace-bar');
+        const $findInput = $mask.find('#tank-find-input');
+        const $replInput = $mask.find('#tank-repl-input');
+        const $replCountBtn = $mask.find('#tank-replace-count');
+        const $replPrev = $mask.find('#tank-replace-prev');
+        const $replNext = $mask.find('#tank-replace-next');
+        const $replAllBtn = $mask.find('#tank-replace-all');
+        const $replPreview = $('<div id="tank-replace-preview"></div>').insertAfter($editor).css({
+            display: 'none', width: '100%', 'box-sizing': 'border-box', 'min-height': '50px', 'max-height': '155px', 'overflow-y': 'auto',
+            background: 'var(--SmartThemeBlurTintColor)', color: 'var(--SmartThemeBodyColor)', border: '1px solid var(--SmartThemeBorderColor)',
+            'border-radius': '8px', padding: '12px', 'font-size': '14px', 'line-height': '1.6', 'font-family': 'inherit',
+            'white-space': 'pre-wrap', 'word-break': 'break-word', position: 'relative', 'user-select': 'none', '-webkit-user-select': 'none'
+        });
 
+        let _pickMode = false;
+        let _segs = [];   // 挑选模式的分段：{ text } = 普通文字；{ find, on } = 命中处（on = 已点成红色）
+        let _cur = -1;    // 上一处 / 下一处 当前停在第几处
+
+        // 把文字切成「普通文字 / 命中处」（精确匹配，简繁不互通）
+        function _buildSegs(text, find) {
+            const segs = [];
+            let i = 0;
+            if (find) {
+                let hit;
+                while ((hit = text.indexOf(find, i)) !== -1) {
+                    if (hit > i) segs.push({ text: text.slice(i, hit) });
+                    segs.push({ find, on: false });
+                    i = hit + find.length;
+                }
+            }
+            if (i < text.length) segs.push({ text: text.slice(i) });
+            return segs;
+        }
+        const _hits = () => _segs.filter(s => s.find !== undefined);
+        const _joined = () => _segs.map(s => (s.find === undefined ? s.text : (s.on ? $replInput.val() : s.find))).join('');
+
+        function _refreshCount() {
+            if (_pickMode) {
+                const hits = _hits();
+                $replCountBtn.text(`已换 ${hits.filter(s => s.on).length} / ${hits.length} 处`);
+                return;
+            }
+            const n = _buildSegs($editor.val(), $findInput.val()).filter(s => s.find !== undefined).length;
+            $replCountBtn.text(`找到 ${n} 处`);
+            $replCountBtn.add($replAllBtn).prop('disabled', n === 0).css('opacity', n === 0 ? 0.4 : 1);
+        }
+
+        function _renderPreview() {
+            const repl = $replInput.val();
+            let k = -1;
+            $replPreview.html(_segs.map(s => {
+                if (s.find === undefined) return escapeHtml(s.text);
+                k++;
+                const ring = k === _cur ? ' outline:2px solid var(--SmartThemeEmColor); outline-offset:1px;' : '';
+                if (!s.on) return `<span class="tank-hit" data-k="${k}" style="background:#fde047; color:#000; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(s.find)}</span>`;
+                if (repl) return `<span class="tank-hit" data-k="${k}" style="background:#ef4444; color:#fff; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(repl)}</span>`;
+                return `<span class="tank-hit" data-k="${k}" style="background:#ef4444; color:#fff; text-decoration:line-through; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(s.find)}</span>`;
+            }).join(''));
+            $editor.val(_joined());   // 偷偷写回编辑框，确认时走原本流程
+            _refreshCount();
+        }
+
+        function _scrollToCur() {
+            const el = $replPreview.find(`.tank-hit[data-k="${_cur}"]`)[0];
+            if (el) $replPreview.scrollTop(el.offsetTop - $replPreview.innerHeight() / 2);
+        }
+
+        function _enterPick() {
+            _segs = _buildSegs($editor.val(), $findInput.val());
+            if (!_hits().length) return;
+            _pickMode = true;
+            _cur = -1;
+            $editor.hide();
+            $replPreview.show();
+            $replPrev.add($replNext).show();
+            $replCountBtn.css({ color: 'var(--SmartThemeEmColor)', 'border-color': 'var(--SmartThemeEmColor)' });
+            _renderPreview();
+        }
+
+        function _exitPick() {
+            if (!_pickMode) return;
+            $editor.val(_joined());
+            _pickMode = false;
+            _segs = [];
+            _cur = -1;
+            $replPreview.hide().empty();
+            $editor.show();
+            $replPrev.add($replNext).hide();
+            $replCountBtn.css({ color: 'var(--SmartThemeBodyColor)', 'border-color': 'var(--SmartThemeBorderColor)' });
+            _refreshCount();
+        }
+
+        $mask.find('#tank-replace-btn').on('click', (e) => {
+            e.stopPropagation();
+            const open = $replaceBar.css('display') === 'none';
+            if (!open) _exitPick();
+            $replaceBar.css('display', open ? 'flex' : 'none');
+            if (open) { _refreshCount(); $findInput.focus(); }
+        });
+
+        $replCountBtn.on('click', (e) => {
+            e.stopPropagation();
+            if (_pickMode) _exitPick();
+            else _enterPick();
+        });
+
+        // 挑选模式中改了「找」：先把已换的定下来，再按新内容重新找
+        $findInput.on('input', () => {
+            if (_pickMode) {
+                $editor.val(_joined());
+                _segs = _buildSegs($editor.val(), $findInput.val());
+                _cur = -1;
+                if (!_hits().length) { _exitPick(); return; }
+                _renderPreview();
+            } else {
+                _refreshCount();
+            }
+        });
+
+        // 挑选模式中改了「换成」：红色处跟着实时变
+        $replInput.on('input', () => { if (_pickMode) _renderPreview(); });
+        $editor.on('input', () => { if (!_pickMode && $replaceBar.css('display') !== 'none') _refreshCount(); });
+
+        // 点黄色 = 换；点红色 = 换回
+        $replPreview.on('click', '.tank-hit', function(e) {
+            e.stopPropagation();
+            const k = +this.dataset.k;
+            const hit = _hits()[k];
+            if (!hit) return;
+            hit.on = !hit.on;
+            _cur = k;
+            const keep = $replPreview.scrollTop();
+            _renderPreview();
+            $replPreview.scrollTop(keep);
+        });
+
+        function _jump(step) {
+            const n = _hits().length;
+            if (!n) return;
+            _cur = _cur < 0 ? (step > 0 ? 0 : n - 1) : (_cur + step + n) % n;
+            _renderPreview();
+            _scrollToCur();
+        }
+        $replPrev.on('click', (e) => { e.stopPropagation(); _jump(-1); });
+        $replNext.on('click', (e) => { e.stopPropagation(); _jump(1); });
+
+        // 全部替换 = 全部点成红色（仍是预览，每处还能单独点回来）
+        $replAllBtn.on('click', (e) => {
+            e.stopPropagation();
+            if (!_pickMode) _enterPick();
+            if (!_pickMode) return;
+            _hits().forEach(s => { s.on = true; });
+            _renderPreview();
+        });
+        
         $mask.find('#tank-cancel-btn').on('click', () => $mask.remove());
 
         if (!isError) {
