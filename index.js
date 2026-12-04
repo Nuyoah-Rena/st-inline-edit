@@ -95,29 +95,30 @@ jQuery(() => {
             targetMsg.swipes[targetMsg.swipe_id] = newText;
         }
 
-        if (typeof window.parent.setChatMessages === 'function') {
-            try { await window.parent.setChatMessages([{ message_id: mesid, message: newText }]); } catch (e) {}
-        } else if (typeof setChatMessages === 'function') {
-            try { await setChatMessages([{ message_id: mesid, message: newText }]); } catch (e) {}
-        } else if (typeof saveChatDebounced === 'function') {
+        // 1. 先按酒館原生編輯流程刷新該樓 DOM
+        if (typeof updateMessageBlock === 'function') {
+            updateMessageBlock(mesid, targetMsg);
+        } else if (typeof window.parent.updateMessageBlock === 'function') {
+            window.parent.updateMessageBlock(mesid, targetMsg);
+        }
+
+        // 2. 廣播 MESSAGE_UPDATED（只通知編輯更新，不觸發偽 swipe 的 CHARACTER_MESSAGE_RENDERED）
+        try {
+            const _ctx = SillyTavern.getContext();
+            await _ctx.eventSource.emit(_ctx.eventTypes.MESSAGE_UPDATED, mesid);
+        } catch (e) {}
+
+        // 3. 優先走酒館原生保存（若兜底走到 setChatMessages 也強制關掉 refresh 防誤觸發翻頁）
+        if (typeof saveChatDebounced === 'function') {
             saveChatDebounced();
         } else if (typeof window.parent.saveChatDebounced === 'function') {
             window.parent.saveChatDebounced();
         } else if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
             const ctx = SillyTavern.getContext();
             if (ctx && typeof ctx.saveChat === 'function') await ctx.saveChat();
+        } else if (typeof window.parent.setChatMessages === 'function') {
+            try { await window.parent.setChatMessages([{ message_id: mesid, message: newText }], { refresh: 'none' }); } catch (e) {}
         }
-
-        if (typeof updateMessageBlock === 'function') {
-            updateMessageBlock(mesid, targetMsg);
-        } else if (typeof window.parent.updateMessageBlock === 'function') {
-            window.parent.updateMessageBlock(mesid, targetMsg);
-        }
-        // 📣 跟酒馆原生编辑一样广播 MESSAGE_UPDATED，让柏宝绘等插件把这一楼的图片重新挂回来
-        try {
-            const _ctx = SillyTavern.getContext();
-            await _ctx.eventSource.emit(_ctx.eventTypes.MESSAGE_UPDATED, mesid);
-        } catch (e) {}
 
         setTimeout(() => {
             const $newDetails = $parentDoc.find(`.mes[mesid="${mesid}"]`).find('details');
