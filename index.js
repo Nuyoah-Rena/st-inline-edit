@@ -1990,7 +1990,189 @@ ${escapeHtml(rawResultText)}</textarea>
                     return out;
                 }
 
-                // 4. 组装四份视图 HTML：Preview对比 / Raw对比 / Preview纯净历史 / Raw纯净历史
+                // 4. 组装四份视图 HTML（前後 20 字精簡切片：<40 合併、>=40 拆獨立卡片、零省略號）
+                function _countChars(str) {
+                    let c = 0;
+                    for (const _ of str) c++;
+                    return c;
+                }
+                function _utf16LenFromStart(str, charLimit) {
+                    let c = 0, off = 0;
+                    for (const ch of str) {
+                        if (c >= charLimit) break;
+                        off += ch.length; c++;
+                    }
+                    return off;
+                }
+                function _utf16LenFromEnd(str, charLimit) {
+                    const chars = Array.from(str);
+                    if (chars.length <= charLimit) return str.length;
+                    let off = 0;
+                    for (let k = chars.length - charLimit; k < chars.length; k++) off += chars[k].length;
+                    return off;
+                }
+
+                // 計算配對的改動區間並切出「普通正文 / 前後 20 字對比卡片」
+                function _buildPairedSlices(oldStr, newStr, ctxLen = 20) {
+                    if (oldStr === newStr) {
+                        return oldStr ? [{ type: 'same', aStart: 0, aEnd: oldStr.length, bStart: 0, bEnd: newStr.length }] : [];
+                    }
+                    const tokA = _tokenizeText(oldStr);
+                    const tokB = _tokenizeText(newStr);
+
+                    let p = 0;
+                    const minLen = Math.min(tokA.length, tokB.length);
+                    while (p < minLen && tokA[p].text === tokB[p].text) p++;
+
+                    let sa = tokA.length - 1;
+                    let sb = tokB.length - 1;
+                    while (sa >= p && sb >= p && tokA[sa].text === tokB[sb].text) { sa--; sb--; }
+
+                    const midA = tokA.slice(p, sa + 1);
+                    const midB = tokB.slice(p, sb + 1);
+
+                    const rawOps = [];
+                    if (p > 0) rawOps.push({ type: 'same', aStart: 0, aEnd: tokA[p - 1].end, bStart: 0, bEnd: tokB[p - 1].end });
+
+                    if (midA.length && !midB.length) {
+                        rawOps.push({ type: 'del', aStart: midA[0].start, aEnd: midA[midA.length - 1].end });
+                    } else if (!midA.length && midB.length) {
+                        rawOps.push({ type: 'add', bStart: midB[0].start, bEnd: midB[midB.length - 1].end });
+                    } else if (midA.length && midB.length) {
+                        if (midA.length * midB.length > 250000) {
+                            rawOps.push({ type: 'del', aStart: midA[0].start, aEnd: midA[midA.length - 1].end });
+                            rawOps.push({ type: 'add', bStart: midB[0].start, bEnd: midB[midB.length - 1].end });
+                        } else {
+                            const m = midA.length, n = midB.length;
+                            const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+                            for (let i = 1; i <= m; i++) {
+                                for (let j = 1; j <= n; j++) {
+                                    if (midA[i - 1].text === midB[j - 1].text) dp[i][j] = dp[i - 1][j - 1] + 1;
+                                    else dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+                                }
+                            }
+                            const midOps = [];
+                            let i = m, j = n;
+                            while (i > 0 || j > 0) {
+                                if (i > 0 && j > 0 && midA[i - 1].text === midB[j - 1].text) {
+                                    midOps.unshift({ type: 'same', aStart: midA[i - 1].start, aEnd: midA[i - 1].end, bStart: midB[j - 1].start, bEnd: midB[j - 1].end });
+                                    i--; j--;
+                                } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+                                    midOps.unshift({ type: 'add', bStart: midB[j - 1].start, bEnd: midB[j - 1].end });
+                                    j--;
+                                } else {
+                                    midOps.unshift({ type: 'del', aStart: midA[i - 1].start, aEnd: midA[i - 1].end });
+                                    i--;
+                                }
+                            }
+                            rawOps.push(...midOps);
+                        }
+                    }
+
+                    if (sa + 1 < tokA.length) {
+                        rawOps.push({ type: 'same', aStart: tokA[sa + 1].start, aEnd: oldStr.length, bStart: tokB[sb + 1].start, bEnd: newStr.length });
+                    }
+
+                    // 合併成交替的 same / change 區塊
+                    const blocks = [];
+                    let curA = 0, curB = 0;
+                    for (const op of rawOps) {
+                        if (op.type === 'same') {
+                            const last = blocks[blocks.length - 1];
+                            if (last && last.type === 'same') { last.aEnd = op.aEnd; last.bEnd = op.bEnd; }
+                            else blocks.push({ type: 'same', aStart: op.aStart, aEnd: op.aEnd, bStart: op.bStart, bEnd: op.bEnd });
+                            curA = op.aEnd; curB = op.bEnd;
+                        } else {
+                            let last = blocks[blocks.length - 1];
+                            if (!last || last.type !== 'change') {
+                                last = { type: 'change', aStart: curA, aEnd: curA, bStart: curB, bEnd: curB };
+                                blocks.push(last);
+                            }
+                            if (op.type === 'del') { last.aEnd = op.aEnd; curA = op.aEnd; }
+                            else { last.bEnd = op.bEnd; curB = op.bEnd; }
+                        }
+                    }
+
+                    // 間隔 < 40 字合併為同一組，>= 40 字拆成獨立組
+                    const groups = [];
+                    let pendingGap = null;
+                    for (const b of blocks) {
+                        if (b.type === 'same') {
+                            if (groups.length) pendingGap = b;
+                        } else {
+                            if (groups.length && pendingGap && _countChars(oldStr.slice(pendingGap.aStart, pendingGap.aEnd)) < ctxLen * 2) {
+                                const prev = groups[groups.length - 1];
+                                prev.aEnd = b.aEnd;
+                                prev.bEnd = b.bEnd;
+                            } else {
+                                groups.push({ aStart: b.aStart, aEnd: b.aEnd, bStart: b.bStart, bEnd: b.bEnd });
+                            }
+                            pendingGap = null;
+                        }
+                    }
+
+                    if (!groups.length) {
+                        return [{ type: 'same', aStart: 0, aEnd: oldStr.length, bStart: 0, bEnd: newStr.length }];
+                    }
+
+                    // 向左右各取 20 字，超出部分歸為普通正文（diff-same-block）
+                    const slices = [];
+                    let prevA = 0, prevB = 0;
+                    for (let gi = 0; gi < groups.length; gi++) {
+                        const g = groups[gi];
+                        const leftAvail = oldStr.slice(prevA, g.aStart);
+                        const leftTake = _utf16LenFromEnd(leftAvail, ctxLen);
+                        const winAStart = g.aStart - leftTake;
+                        const winBStart = g.bStart - leftTake;
+
+                        if (winAStart > prevA) {
+                            slices.push({ type: 'same', aStart: prevA, aEnd: winAStart, bStart: prevB, bEnd: winBStart });
+                        }
+
+                        const nextA = (gi + 1 < groups.length) ? groups[gi + 1].aStart : oldStr.length;
+                        const rightAvail = oldStr.slice(g.aEnd, nextA);
+                        const rightTake = _utf16LenFromStart(rightAvail, ctxLen);
+                        const winAEnd = g.aEnd + rightTake;
+                        const winBEnd = g.bEnd + rightTake;
+
+                        slices.push({ type: 'card', aStart: winAStart, aEnd: winAEnd, bStart: winBStart, bEnd: winBEnd });
+                        prevA = winAEnd;
+                        prevB = winBEnd;
+                    }
+                    if (prevA < oldStr.length) {
+                        slices.push({ type: 'same', aStart: prevA, aEnd: oldStr.length, bStart: prevB, bEnd: newStr.length });
+                    }
+                    return slices;
+                }
+
+                // 在已渲染的 DOM 上按文字區間安全切片（自動保留粗體/斜體/美化標籤與紅綠高亮）
+                function _sliceDomRange(root, nodes, startOff, endOff) {
+                    if (startOff >= endOff || !nodes.length) return '';
+                    let sItem = null, eItem = null;
+                    for (const item of nodes) {
+                        if (!sItem && item.end > startOff) sItem = item;
+                        if (item.start < endOff) eItem = item;
+                    }
+                    if (!sItem || !eItem) return '';
+                    const sOff = Math.max(0, Math.min(sItem.node.nodeValue.length, startOff - sItem.start));
+                    const eOff = Math.max(0, Math.min(eItem.node.nodeValue.length, endOff - eItem.start));
+                    const range = parentDoc.createRange();
+                    range.setStart(sItem.node, sOff);
+                    range.setEnd(eItem.node, eOff);
+                    let frag = range.cloneContents();
+                    let anc = range.commonAncestorContainer;
+                    if (anc.nodeType === 3) anc = anc.parentNode;
+                    while (anc && anc !== root) {
+                        const clone = anc.cloneNode(false);
+                        clone.appendChild(frag);
+                        frag = clone;
+                        anc = anc.parentNode;
+                    }
+                    const wrap = parentDoc.createElement('div');
+                    wrap.appendChild(frag);
+                    return wrap.innerHTML;
+                }
+
                 const diffOps = _buildDiffOps(oldText, curText);
                 const previewParts = [];
                 const rawParts = [];
@@ -2007,29 +2189,38 @@ ${escapeHtml(rawResultText)}</textarea>
                         const hasOld = !!cleanOld.trim();
                         const hasNew = !!cleanNew.trim();
 
-                        // ---- Raw 视图 ----
+                        // ---- Raw 视图（前後 20 字切片） ----
                         if (hasOld && hasNew) {
-                            const { delRanges, addRanges } = _diffTextRanges(cleanOld, cleanNew);
-                            rawParts.push(
-                                `<div class="diff-card">` +
-                            `<div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${_renderHighlightedRaw(cleanOld, delRanges, 'diff-hl-del')}</div></div>` +
-                            `<div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${_renderHighlightedRaw(cleanNew, addRanges, 'diff-hl-add')}</div></div>` +
-                            `</div>`
-                            );
+                            const rawSlices = _buildPairedSlices(cleanOld, cleanNew, 20);
+                            for (const sl of rawSlices) {
+                                if (sl.type === 'same') {
+                                    const sTxt = cleanOld.slice(sl.aStart, sl.aEnd);
+                                    if (sTxt.trim()) rawParts.push(`<div class="diff-same-block">${escapeHtml(sTxt)}</div>`);
+                                } else {
+                                    const sOld = cleanOld.slice(sl.aStart, sl.aEnd);
+                                    const sNew = cleanNew.slice(sl.bStart, sl.bEnd);
+                                    const { delRanges, addRanges } = _diffTextRanges(sOld, sNew);
+                                    rawParts.push(
+                                        `<div class="diff-card">` +
+                                        `<div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${_renderHighlightedRaw(sOld, delRanges, 'diff-hl-del')}</div></div>` +
+                                        `<div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${_renderHighlightedRaw(sNew, addRanges, 'diff-hl-add')}</div></div>` +
+                                        `</div>`
+                                    );
+                                }
+                            }
                         } else if (hasOld) {
                             rawParts.push(`<div class="diff-card"><div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${escapeHtml(cleanOld)}</div></div></div>`);
                         } else if (hasNew) {
                             rawParts.push(`<div class="diff-card"><div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${escapeHtml(cleanNew)}</div></div></div>`);
                         }
 
-                        // ---- Preview 视图（逐块隔离渲染 + 过滤隐形假差异 + DOM 字词级精准高亮） ----
+                        // ---- Preview 视图（渲染後再按前後 20 字安全切片） ----
                         const trimTrailingBr = s => s.replace(/(?:<br\s*\/?>\s*)+$/i, '');
                         const oldMdHtml = hasOld ? _renderMd(trimTrailingBr(cleanOld)).trim() : '';
                         const newMdHtml = hasNew ? _renderMd(trimTrailingBr(cleanNew)).trim() : '';
 
                         if (hasOld && hasNew) {
                             if (oldMdHtml === newMdHtml) {
-                            // 仅插件改了不可见源码/注释，视觉渲染完全一致 → 不炸假对比卡片
                                 if (oldMdHtml) previewParts.push(`<div class="diff-same-block">${oldMdHtml}</div>`);
                             } else {
                                 const divOld = parentDoc.createElement('div');
@@ -2044,12 +2235,37 @@ ${escapeHtml(rawResultText)}</textarea>
                                 _applyDomRanges(oldInfo.nodes, delRanges, 'diff-hl-del');
                                 _applyDomRanges(newInfo.nodes, addRanges, 'diff-hl-add');
 
-                                previewParts.push(
-                                    `<div class="diff-card">` +
-                                `<div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${divOld.innerHTML}</div></div>` +
-                                `<div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${divNew.innerHTML}</div></div>` +
-                                `</div>`
-                                );
+                                const hasComplexMedia = !!(divOld.querySelector('img, table, details, svg, iframe') || divNew.querySelector('img, table, details, svg, iframe'));
+                                if (hasComplexMedia || !oldInfo.full || !newInfo.full || oldInfo.full === newInfo.full) {
+                                    previewParts.push(
+                                        `<div class="diff-card">` +
+                                        `<div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${divOld.innerHTML}</div></div>` +
+                                        `<div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${divNew.innerHTML}</div></div>` +
+                                        `</div>`
+                                    );
+                                } else {
+                                    const styleHtml = Array.from(divNew.querySelectorAll('style')).map(s => s.outerHTML).join('');
+                                    if (styleHtml) previewParts.push(styleHtml);
+
+                                    const oldDomNodes = _collectTextNodes(divOld).nodes;
+                                    const newDomNodes = _collectTextNodes(divNew).nodes;
+                                    const domSlices = _buildPairedSlices(oldInfo.full, newInfo.full, 20);
+                                    for (const sl of domSlices) {
+                                        if (sl.type === 'same') {
+                                            const sameHtml = _sliceDomRange(divNew, newDomNodes, sl.bStart, sl.bEnd);
+                                            if (sameHtml.trim()) previewParts.push(`<div class="diff-same-block">${sameHtml}</div>`);
+                                        } else {
+                                            const oldSliceHtml = _sliceDomRange(divOld, oldDomNodes, sl.aStart, sl.aEnd);
+                                            const newSliceHtml = _sliceDomRange(divNew, newDomNodes, sl.bStart, sl.bEnd);
+                                            previewParts.push(
+                                                `<div class="diff-card">` +
+                                                `<div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${oldSliceHtml}</div></div>` +
+                                                `<div class="diff-row diff-new"><div class="diff-tag"></div><div class="diff-content">${newSliceHtml}</div></div>` +
+                                                `</div>`
+                                            );
+                                        }
+                                    }
+                                }
                             }
                         } else if (hasOld) {
                             previewParts.push(`<div class="diff-card"><div class="diff-row diff-old"><div class="diff-tag"></div><div class="diff-content">${oldMdHtml}</div></div></div>`);
@@ -2072,6 +2288,7 @@ ${escapeHtml(rawResultText)}</textarea>
                     .diff-same-block > :first-child { margin-top: 0; }
                     .diff-same-block > :last-child { margin-bottom: 0; }
                     .diff-same-block + .diff-same-block { margin-top: 6px; }
+                    .l3-content.mes_text { padding: 14px !important; margin: 0 0 12px 0 !important; max-width: none !important; width: auto !important; overflow-y: auto !important; }
                     .l3-content.raw-mode .diff-same-block { margin: 0; }
                     .l3-content.only-diff .diff-same-block { display: none !important; }
 
@@ -2194,7 +2411,7 @@ ${escapeHtml(rawResultText)}</textarea>
                         </div>
                     </div>
 
-                    <div id="tank-detail-content" class="l3-content">${diffPreviewHtml}</div>
+                    <div id="tank-detail-content" class="l3-content mes_text">${diffPreviewHtml}</div>
 
                     <div style="display:flex; justify-content:center; margin-top:4px;">
                         <button id="tank-restore-btn" style="background:transparent; color:#ef4444; border:1px solid rgba(239,68,68,0.5); padding:9px 26px; border-radius:9px; cursor:pointer; font-weight:600; font-size:14px; min-width:96px; transition:all 0.2s;">恢复此历史版本</button>
@@ -2273,7 +2490,7 @@ ${escapeHtml(rawResultText)}</textarea>
                 }
 
                 function renderCurrentView() {
-                    $content.toggleClass('raw-mode', !isPreview).html(getCurrentBaseHtml());
+                    $content.toggleClass('raw-mode', !isPreview).toggleClass('mes_text', isPreview).html(getCurrentBaseHtml());
                     refreshDiffBar(true);
                     if ($searchInput.val()) $searchInput.trigger('input');
                 }
