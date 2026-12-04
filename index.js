@@ -1379,7 +1379,7 @@ jQuery(() => {
                         <div style="display:flex; align-items:center; gap:8px;">
                             <button id="tank-replace-prev" title="上一处" style="display:none; margin:0; background:transparent; color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 10px; border-radius:8px; cursor:pointer; font-size:13px;">‹</button>
                             <button id="tank-replace-next" title="下一处" style="display:none; margin:0; background:transparent; color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 10px; border-radius:8px; cursor:pointer; font-size:13px;">›</button>
-                            <button id="tank-replace-all" style="margin:0; background:transparent; color:var(--SmartThemeEmColor); border:1px solid var(--SmartThemeEmColor); padding:4px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:bold;">全部替换</button>
+                            <button id="tank-replace-all" style="margin:0; background:transparent; color:var(--SmartThemeEmColor); border:1px solid var(--SmartThemeBorderColor); padding:4px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:bold;">全部替换</button>
                         </div>
                     </div>
                 </div>`;
@@ -2502,9 +2502,11 @@ ${escapeHtml(rawResultText)}</textarea>
             $editor.val('').trigger('input').focus();
         });
 
-        // 🔁 全楼替换：点「找到 N 处」进入挑选模式 —— 黄色=没换，点一下变红=换成新字（预览），再点红色=换回原字
-        //    进入挑选时把「整楼」内容换进编辑框、保存范围改成整楼（划词段的手改先并进去）；
-        //    每点一下都把结果写回编辑框（编辑框只是暂时藏起来），只有点「确认」才走原本的保存流程真正改字
+        // 🔁 全楼替换（挑选式，仿浏览器「在页面中查找」）：
+        //    · 点「找到 N 处」进入挑选：整楼预览，当前那处黄色、其余白色，‹ › 逐个跳，显示 1/N
+        //    · 点任何一处 = 换成新字（红色预览），再点 = 换回；再点「1/N」退回划词编辑框，已换的都记着
+        //    · 「全部替换」再点一次 = 还原到点之前的选择
+        //    · 只有点「确认」才真正改字：划词段外有替换时，确认前一刻把整楼塞进编辑框、范围改成整楼，原本的保存流程照常检查回填
         const $replaceBar = $mask.find('#tank-replace-bar');
         const $findInput = $mask.find('#tank-find-input');
         const $replInput = $mask.find('#tank-repl-input');
@@ -2520,68 +2522,114 @@ ${escapeHtml(rawResultText)}</textarea>
         });
 
         let _pickMode = false;
-        let _fullScope = false;   // 编辑框现在装的是不是整楼
-        let _chunkBackup = null;  // 切到整楼前的划词段（一处没换就退回来）
-        let _fullBase = '';       // 刚切到整楼时的内容（判断有没有换过）
-        let _segs = [];   // 挑选模式的分段：{ text } = 普通文字；{ find, on } = 命中处（on = 已点成红色）
-        let _cur = -1;    // 上一处 / 下一处 当前停在第几处
+        let _regions = null;      // 划词段前后两截：{ P: { base, text, tokens }, S: {...} }（base = 原样，text = 已定下来的）
+        let _segs = [];           // 整楼分段：{ r: 'P'|'C'|'S', text } 普通文字 ／ { r, find, on } 命中处（on = 已换，红色）
+        let _segsFind = '';       // _segs 是按哪个关键词切的
+        let _cur = -1;            // 当前停在第几处（黄色）
+        let _allSnap = null;      // 点「全部替换」前每处的选择（再点一次就还原）
+        let _fullSwitched = false;
 
         // 把文字切成「普通文字 / 命中处」（精确匹配，简繁不互通）
-        function _buildSegs(text, find) {
+        function _buildSegs(text, find, r) {
             const segs = [];
             let i = 0;
             if (find) {
                 let hit;
                 while ((hit = text.indexOf(find, i)) !== -1) {
-                    if (hit > i) segs.push({ text: text.slice(i, hit) });
-                    segs.push({ find, on: false });
+                    if (hit > i) segs.push({ r, text: text.slice(i, hit) });
+                    segs.push({ r, find, on: false });
                     i = hit + find.length;
                 }
             }
-            if (i < text.length) segs.push({ text: text.slice(i) });
+            if (i < text.length) segs.push({ r, text: text.slice(i) });
             return segs;
         }
-        // 把划词段的手改并进整楼，再按原本规则把整楼打包（长网址/图片收成隐形标记）
-        function _mergeChunkToFull() {
-            let detok = $editor.val();
-            for (const [tokenId, part] of extractObj.tokens.entries()) {
-                if (!detok.includes(tokenId)) return null;   // 划词段里删了标记，交给用户先处理
-                detok = detok.split(tokenId).join(part);
+
+        // 划词段前后两截按原本规则打包（长网址/图片收成隐形标记），编号接在划词段后面，不撞号
+        function _packRegion(from, to, offset) {
+            const out = { base: rawText.substring(from, to), tokens: new Map() };
+            if (from < to) {
+                const pk = packageResult(rawText, from, to);
+                if (pk && pk.start === from && pk.end === to) {
+                    out.base = pk.text.replace(/\[(🔗隐形网址|🖼️隐形图片)(\d+)\]/gu, (m, kind, num) => {
+                        if (!pk.tokens.has(m)) return m;
+                        const id = `[${kind}${+num + offset}]`;
+                        out.tokens.set(id, pk.tokens.get(m));
+                        return id;
+                    });
+                }
             }
-            const merged = rawText.substring(0, extractObj.start) + detok + rawText.substring(extractObj.end);
-            return packageResult(merged, 0, merged.length);
+            out.text = out.base;
+            return out;
         }
-        const _fullTextNow = () => {
-            if (_fullScope) return $editor.val();
-            const full = _mergeChunkToFull();
-            return full ? full.text : $editor.val();
-        };
+
         const _hits = () => _segs.filter(s => s.find !== undefined);
-        const _joined = () => _segs.map(s => (s.find === undefined ? s.text : (s.on ? $replInput.val() : s.find))).join('');
+        const _join = r => _segs.filter(s => s.r === r).map(s => (s.find === undefined ? s.text : (s.on ? $replInput.val() : s.find))).join('');
+
+        function _setAllBtn(active) {
+            $replAllBtn.css('border-color', active ? 'var(--SmartThemeEmColor)' : 'var(--SmartThemeBorderColor)');
+        }
+
+        // 按当前关键词把整楼重新切一遍（之前换好的先定下来变成正文）
+        function _rebuildAll() {
+            if (!_regions) {
+                const n0 = extractObj.tokens.size;
+                const P = _packRegion(0, extractObj.start, n0);
+                const S = _packRegion(extractObj.end, rawText.length, n0 + P.tokens.size);
+                _regions = { P, S };
+            } else {
+                _regions.P.text = _join('P');
+                _regions.S.text = _join('S');
+                if (_pickMode) $editor.val(_join('C'));
+            }
+            const find = $findInput.val();
+            _segs = [..._buildSegs(_regions.P.text, find, 'P'), ..._buildSegs($editor.val(), find, 'C'), ..._buildSegs(_regions.S.text, find, 'S')];
+            _segsFind = find;
+            _allSnap = null;
+            _setAllBtn(false);
+        }
+
+        // 划词编辑框被手改：只重切划词段，前后两截的选择保留
+        function _rebuildC() {
+            if (!_regions) { _rebuildAll(); return; }
+            const C = _buildSegs($editor.val(), _segsFind, 'C');
+            _segs = [..._segs.filter(s => s.r === 'P'), ...C, ..._segs.filter(s => s.r === 'S')];
+            _allSnap = null;
+            _setAllBtn(false);
+        }
 
         function _refreshCount() {
-            if (_pickMode) {
-                const hits = _hits();
-                $replCountBtn.text(`已换 ${hits.filter(s => s.on).length} / ${hits.length} 处`);
-                return;
-            }
-            const n = _buildSegs(_fullTextNow(), $findInput.val()).filter(s => s.find !== undefined).length;
-            $replCountBtn.text(`找到 ${n} 处`);
-            $replCountBtn.add($replAllBtn).prop('disabled', n === 0).css('opacity', n === 0 ? 0.4 : 1);
+            const hits = _hits();
+            const done = hits.filter(s => s.on).length;
+            const tail = done ? ` · 已换 ${done}` : '';
+            $replCountBtn.text(_pickMode ? `${_cur + 1}/${hits.length}${tail}` : `找到 ${hits.length} 处${tail}`);
+            const none = hits.length === 0;
+            $replCountBtn.add($replAllBtn).prop('disabled', none).css('opacity', none ? 0.4 : 1);
         }
 
         function _renderPreview() {
             const repl = $replInput.val();
-            let k = -1;
-            $replPreview.html(_segs.map(s => {
-                if (s.find === undefined) return escapeHtml(s.text);
+            let k = -1, html = '', inC = false;
+            for (const s of _segs) {
+                // 划词段整体垫一层淡灰底，看得出自己划的是哪段
+                if (s.r === 'C' && !inC) { html += '<span style="background:rgba(127,127,127,0.12); border-radius:3px;">'; inC = true; }
+                if (s.r !== 'C' && inC) { html += '</span>'; inC = false; }
+                if (s.find === undefined) { html += escapeHtml(s.text); continue; }
                 k++;
-                const ring = k === _cur ? ' outline:2px solid var(--SmartThemeEmColor); outline-offset:1px;' : '';
-                if (!s.on) return `<span class="tank-hit" data-k="${k}" style="background:#fde047; color:#000; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(s.find)}</span>`;
-                if (repl) return `<span class="tank-hit" data-k="${k}" style="background:#ef4444; color:#fff; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(repl)}</span>`;
-                return `<span class="tank-hit" data-k="${k}" style="background:#ef4444; color:#fff; text-decoration:line-through; border-radius:3px; cursor:pointer;${ring}">${escapeHtml(s.find)}</span>`;
-            }).join(''));
-            $editor.val(_joined());   // 偷偷写回编辑框，确认时走原本流程
+                const isCur = k === _cur;
+                let style, txt = s.find;
+                if (s.on) {
+                    style = 'background:#ef4444; color:#fff;' + (isCur ? ' box-shadow:0 0 0 2px #fde047;' : '');
+                    if (repl) txt = repl;
+                    else style += ' text-decoration:line-through;';
+                } else {
+                    style = isCur ? 'background:#fde047; color:#000;' : 'background:rgba(255,255,255,0.85); color:#000; box-shadow:0 0 0 1px rgba(0,0,0,0.15);';
+                }
+                html += `<span class="tank-hit" data-k="${k}" style="${style} border-radius:3px; cursor:pointer;">${escapeHtml(txt)}</span>`;
+            }
+            if (inC) html += '</span>';
+            $replPreview.html(html);
+            $editor.val(_join('C'));   // 划词段随时同步回编辑框
             _refreshCount();
         }
 
@@ -2591,49 +2639,29 @@ ${escapeHtml(rawResultText)}</textarea>
         }
 
         function _enterPick() {
-            if (!_fullScope) {
-                const full = _mergeChunkToFull();
-                if (!full) { window.parent.alert('⚠️ 划词这段里删掉了 [🔗隐形网址] 标记，请先补回或直接确认保存，再用全楼替换。'); return; }
-                if (!_buildSegs(full.text, $findInput.val()).some(s => s.find !== undefined)) return;
-                _chunkBackup = { editorVal: $editor.val(), text: extractObj.text, tokens: extractObj.tokens, start: extractObj.start, end: extractObj.end, rawChunk: extractObj.rawChunk };
-                // 偷用编辑框：保存范围改成整楼，确认时原本的检查/回填/快照照常工作
-                extractObj.text = full.text;
-                extractObj.tokens = full.tokens;
-                extractObj.start = 0;
-                extractObj.end = rawText.length;
-                extractObj.rawChunk = rawText;
-                $editor.val(full.text);
-                _fullBase = full.text;
-                _fullScope = true;
-            }
-            _segs = _buildSegs($editor.val(), $findInput.val());
+            if (_fullSwitched) return;
+            if (!_regions || _segsFind !== $findInput.val()) _rebuildAll();
             if (!_hits().length) return;
             _pickMode = true;
-            _cur = -1;
+            _cur = 0;   // 一进来就停在第 1 处
             $editor.hide();
             $replPreview.show();
             $replPrev.add($replNext).show();
             $replCountBtn.css({ color: 'var(--SmartThemeEmColor)', 'border-color': 'var(--SmartThemeEmColor)' });
             _renderPreview();
+            _scrollToCur();
         }
 
+        // 退出挑选：回到划词编辑框（已换的都记着，再进来还能改）
         function _exitPick() {
             if (!_pickMode) return;
-            $editor.val(_joined());
+            $editor.val(_join('C'));
             _pickMode = false;
-            _segs = [];
             _cur = -1;
             $replPreview.hide().empty();
             $editor.show();
             $replPrev.add($replNext).hide();
             $replCountBtn.css({ color: 'var(--SmartThemeBodyColor)', 'border-color': 'var(--SmartThemeBorderColor)' });
-            // 一处都没换：退回划词段（手改还在）；换过就留在整楼
-            if (_fullScope && $editor.val() === _fullBase && _chunkBackup) {
-                Object.assign(extractObj, { text: _chunkBackup.text, tokens: _chunkBackup.tokens, start: _chunkBackup.start, end: _chunkBackup.end, rawChunk: _chunkBackup.rawChunk });
-                $editor.val(_chunkBackup.editorVal);
-                _fullScope = false;
-                _chunkBackup = null;
-            }
             _refreshCount();
         }
 
@@ -2642,7 +2670,7 @@ ${escapeHtml(rawResultText)}</textarea>
             const open = $replaceBar.css('display') === 'none';
             if (!open) _exitPick();
             $replaceBar.css('display', open ? 'flex' : 'none');
-            if (open) { _refreshCount(); $findInput.focus(); }
+            if (open) { if ($findInput.val()) _rebuildAll(); _refreshCount(); $findInput.focus(); }
         });
 
         $replCountBtn.on('click', (e) => {
@@ -2651,24 +2679,31 @@ ${escapeHtml(rawResultText)}</textarea>
             else _enterPick();
         });
 
-        // 挑选模式中改了「找」：先把已换的定下来，再按新内容重新找
+        // 改了「找」：之前换好的定下来，按新关键词重找；挑选中就直接跳到第 1 处
         $findInput.on('input', () => {
+            _rebuildAll();
             if (_pickMode) {
-                $editor.val(_joined());
-                _segs = _buildSegs($editor.val(), $findInput.val());
-                _cur = -1;
                 if (!_hits().length) { _exitPick(); return; }
+                _cur = 0;
                 _renderPreview();
+                _scrollToCur();
             } else {
                 _refreshCount();
             }
         });
 
-        // 挑选模式中改了「换成」：红色处跟着实时变
-        $replInput.on('input', () => { if (_pickMode) _renderPreview(); });
-        $editor.on('input', () => { if (!_pickMode && $replaceBar.css('display') !== 'none') _refreshCount(); });
+        // 改了「换成」：红色处跟着实时变（不在挑选时也同步划词编辑框）
+        $replInput.on('input', () => {
+            if (_pickMode) _renderPreview();
+            else if (_regions) $editor.val(_join('C'));
+        });
+        $editor.on('input', () => {
+            if (_pickMode || !_regions) return;
+            _rebuildC();
+            _refreshCount();
+        });
 
-        // 点黄色 = 换；点红色 = 换回
+        // 点任何一处：换 ↔ 换回，并成为当前那处
         $replPreview.on('click', '.tank-hit', function(e) {
             e.stopPropagation();
             const k = +this.dataset.k;
@@ -2684,20 +2719,47 @@ ${escapeHtml(rawResultText)}</textarea>
         function _jump(step) {
             const n = _hits().length;
             if (!n) return;
-            _cur = _cur < 0 ? (step > 0 ? 0 : n - 1) : (_cur + step + n) % n;
+            _cur = (_cur + step + n) % n;
             _renderPreview();
             _scrollToCur();
         }
         $replPrev.on('click', (e) => { e.stopPropagation(); _jump(-1); });
         $replNext.on('click', (e) => { e.stopPropagation(); _jump(1); });
 
-        // 全部替换 = 全部点成红色（仍是预览，每处还能单独点回来）
+        // 全部替换：第一次 = 记下原选择再全选（外框亮起）；再点 = 还原原选择（外框变回灰色）
         $replAllBtn.on('click', (e) => {
             e.stopPropagation();
             if (!_pickMode) _enterPick();
             if (!_pickMode) return;
-            _hits().forEach(s => { s.on = true; });
+            const hits = _hits();
+            if (_allSnap) {
+                hits.forEach((s, i) => { s.on = _allSnap[i]; });
+                _allSnap = null;
+                _setAllBtn(false);
+            } else {
+                _allSnap = hits.map(s => s.on);
+                hits.forEach(s => { s.on = true; });
+                _setAllBtn(true);
+            }
             _renderPreview();
+        });
+
+        // 💾 确认前一刻（排在原本保存逻辑之前执行）：划词段外有替换，就把整楼塞进编辑框、范围改成整楼，交给原本流程保存
+        $mask.find('#tank-save-btn').on('click', () => {
+            if (_pickMode) _exitPick();
+            if (!_regions || _fullSwitched) return;
+            const pNow = _join('P'), sNow = _join('S');
+            if (pNow === _regions.P.base && sNow === _regions.S.base) return;   // 划词段外没换：照常只存划词段
+            const fullText = pNow + $editor.val() + sNow;
+            extractObj.tokens = new Map([...extractObj.tokens, ..._regions.P.tokens, ..._regions.S.tokens]);
+            extractObj.text = fullText;
+            extractObj.start = 0;
+            extractObj.end = rawText.length;
+            extractObj.rawChunk = rawText;
+            $editor.val(fullText);
+            _fullSwitched = true;
+            $mask.find('#tank-replace-btn').hide();
+            $replaceBar.hide();
         });
 
         $mask.find('#tank-cancel-btn').on('click', () => $mask.remove());
