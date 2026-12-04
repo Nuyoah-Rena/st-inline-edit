@@ -1550,7 +1550,7 @@ jQuery(() => {
                 ${replaceBarUI}
                 <textarea id="st-tank-editor" style="width:100%; background:var(--SmartThemeBlurTintColor); color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:12px; font-size:14px; line-height:1.6; outline:none; resize:none; font-family:inherit;">
 ${escapeHtml(rawResultText)}</textarea>
-                <div id="tank-full-preview" class="tank-full-preview" style="display:none;"></div>
+                <div id="tank-full-preview" class="tank-full-preview mes_text" style="display:none;"></div>
                 
                 <div id="tank-btn-group" style="display:flex; justify-content:center; gap:30px; margin-top:5px;">
                     ${isError ? '' : '<button id="tank-save-btn" style="background:transparent; color:#4ade80; border:none; padding:8px 28px; border-radius:8px; cursor:pointer; font-weight:bold; font-size:16px; box-shadow:none; min-width:90px;">确认</button>'}
@@ -2876,8 +2876,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             $mask.find('#tank-history-btn').on('click', _showHistoryView);
         }
 
-// ==================== 🔁 全文詞彙替換引擎 ====================
-        let currentScan = null;
+// ==================== 🔁 全文詞彙替換引擎（渲染版預覽＋上下文對齊） ====================
         let currentMatches = [];
         let currentIdx = -1;
         let selectedSet = new Set();
@@ -2895,6 +2894,197 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         const $repNext = $mask.find('#tank-rep-next');
         const $repAll = $mask.find('#tank-rep-all');
         const $saveBtn = $mask.find('#tank-save-btn');
+
+        function _renderReplaceMd(mdText) {
+            if (!mdText) return '';
+            const msgObj = getMessageObj(mesid);
+            const chName = (msgObj && msgObj.name) ? msgObj.name : 'Character';
+            const isSystem = !!(msgObj && msgObj.is_system);
+            const isUser = !!(msgObj && msgObj.is_user);
+            try {
+                const ctx = (window.parent.SillyTavern && window.parent.SillyTavern.getContext)
+                    ? window.parent.SillyTavern.getContext()
+                    : (typeof SillyTavern !== 'undefined' && SillyTavern.getContext ? SillyTavern.getContext() : null);
+                if (ctx && typeof ctx.messageFormatting === 'function') {
+                    return ctx.messageFormatting(mdText, chName, isSystem, isUser, mesid);
+                }
+                if (typeof window.parent.messageFormatting === 'function') {
+                    return window.parent.messageFormatting(mdText, chName, isSystem, isUser, mesid);
+                }
+            } catch (e) {}
+            return escapeHtml(mdText).replace(/\n/g, '<br>');
+        }
+
+        function _commonSuffixLen(a, b) {
+            let i = a.length - 1, j = b.length - 1, c = 0;
+            while (i >= 0 && j >= 0 && a[i] === b[j]) { i--; j--; c++; }
+            return c;
+        }
+        function _commonPrefixLen(a, b) {
+            const n = Math.min(a.length, b.length);
+            let c = 0;
+            while (c < n && a[c] === b[c]) c++;
+            return c;
+        }
+
+        // 將「渲染後 DOM 命中」與「原文安全座標」做單調上下文對齊，100% 防正則增刪造成替換錯位
+        function buildRenderedReplacePreview(fullText, query) {
+            const rawRes = findReplaceMatches(fullText, query);
+            const rawMatches = rawRes.matches;
+            const visStr = rawRes.scan.str;
+
+            const renderedHtml = _renderReplaceMd(fullText);
+            const parentDoc = window.parent.document;
+            const tempDiv = parentDoc.createElement('div');
+            tempDiv.innerHTML = renderedHtml;
+
+            if (!query || !rawMatches.length) {
+                return { html: tempDiv.innerHTML, matches: [] };
+            }
+
+            const walker = parentDoc.createTreeWalker(tempDiv, NodeFilter.SHOW_TEXT, null, false);
+            const tNodes = [];
+            let domFull = '';
+            while (walker.nextNode()) {
+                const n = walker.currentNode;
+                const p = n.parentNode;
+                const tag = p && p.tagName;
+                if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA') continue;
+                const val = n.nodeValue || '';
+                if (!val) continue;
+                const inCodeTag = !!(p && p.closest && p.closest('code, pre'));
+                tNodes.push({ node: n, text: val, globalStart: domFull.length, inCodeTag });
+                domFull += val;
+            }
+
+            const domHits = [];
+            const qLen = query.length;
+            for (let ni = 0; ni < tNodes.length; ni++) {
+                const item = tNodes[ni];
+                let pos = 0;
+                while (true) {
+                    const idx = item.text.indexOf(query, pos);
+                    if (idx === -1) break;
+                    const gStart = item.globalStart + idx;
+                    const gEnd = gStart + qLen;
+                    domHits.push({
+                        nodeIdx: ni,
+                        localStart: idx,
+                        localEnd: idx + qLen,
+                        inCodeTag: item.inCodeTag,
+                        dnaBefore: getDOMDNA(domFull.slice(Math.max(0, gStart - 24), gStart)).slice(-12),
+                        dnaAfter: getDOMDNA(domFull.slice(gEnd, Math.min(domFull.length, gEnd + 24))).slice(0, 12)
+                    });
+                    pos = idx + qLen;
+                }
+            }
+
+            if (!domHits.length) {
+                return { html: tempDiv.innerHTML, matches: [] };
+            }
+
+            const rawCtx = rawMatches.map(m => ({
+                dnaBefore: getDOMDNA(visStr.slice(Math.max(0, m.visStart - 24), m.visStart)).slice(-12),
+                dnaAfter: getDOMDNA(visStr.slice(m.visEnd, Math.min(visStr.length, m.visEnd + 24))).slice(0, 12)
+            }));
+
+            function pairScore(d, r) {
+                const suf = _commonSuffixLen(d.dnaBefore, r.dnaBefore);
+                const pre = _commonPrefixLen(d.dnaAfter, r.dnaAfter);
+                const maxB = Math.min(d.dnaBefore.length, r.dnaBefore.length);
+                const maxA = Math.min(d.dnaAfter.length, r.dnaAfter.length);
+                const maxTotal = maxB + maxA;
+                if (maxTotal === 0) return 100;
+                const okB = maxB === 0 || suf >= Math.min(3, maxB);
+                const okA = maxA === 0 || pre >= Math.min(3, maxA);
+                if (okB && okA) return 100 + suf + pre;
+                if (suf + pre >= Math.min(4, maxTotal)) return 50 + suf + pre;
+                return -1;
+            }
+
+            const D = domHits.length, R = rawMatches.length;
+            const paired = [];
+
+            if (D * R <= 50000) {
+                const dp = Array.from({ length: D + 1 }, () => new Int32Array(R + 1));
+                for (let i = 1; i <= D; i++) {
+                    for (let j = 1; j <= R; j++) {
+                        let best = Math.max(dp[i - 1][j], dp[i][j - 1]);
+                        const sc = pairScore(domHits[i - 1], rawCtx[j - 1]);
+                        if (sc > 0) {
+                            const cand = dp[i - 1][j - 1] + sc;
+                            if (cand > best) best = cand;
+                        }
+                        dp[i][j] = best;
+                    }
+                }
+                let i = D, j = R;
+                while (i > 0 && j > 0) {
+                    const sc = pairScore(domHits[i - 1], rawCtx[j - 1]);
+                    if (sc > 0 && dp[i][j] === dp[i - 1][j - 1] + sc) {
+                        paired.push({ domIdx: i - 1, rawIdx: j - 1 });
+                        i--; j--;
+                    } else if (dp[i - 1][j] >= dp[i][j - 1]) {
+                        i--;
+                    } else {
+                        j--;
+                    }
+                }
+                paired.reverse();
+            } else {
+                let rCursor = 0;
+                for (let i = 0; i < D && rCursor < R; i++) {
+                    for (let j = rCursor; j < Math.min(R, rCursor + 20); j++) {
+                        if (pairScore(domHits[i], rawCtx[j]) > 0) {
+                            paired.push({ domIdx: i, rawIdx: j });
+                            rCursor = j + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            const verifiedMatches = [];
+            const hitsByNode = new Map();
+            paired.forEach((p, matchIdx) => {
+                const dh = domHits[p.domIdx];
+                const rm = rawMatches[p.rawIdx];
+                const isCode = !!(rm.isCode || dh.inCodeTag);
+                verifiedMatches.push({
+                    rawStart: rm.rawStart,
+                    rawEnd: rm.rawEnd,
+                    isCode
+                });
+                if (!hitsByNode.has(dh.nodeIdx)) hitsByNode.set(dh.nodeIdx, []);
+                hitsByNode.get(dh.nodeIdx).push({
+                    localStart: dh.localStart,
+                    localEnd: dh.localEnd,
+                    matchIdx,
+                    isCode
+                });
+            });
+
+            hitsByNode.forEach((list, nodeIdx) => {
+                const item = tNodes[nodeIdx];
+                const text = item.text;
+                const frag = parentDoc.createDocumentFragment();
+                let cur = 0;
+                for (const h of list) {
+                    if (h.localStart > cur) frag.appendChild(parentDoc.createTextNode(text.slice(cur, h.localStart)));
+                    const span = parentDoc.createElement('span');
+                    span.className = h.isCode ? 'tank-rep-hit is-code' : 'tank-rep-hit';
+                    span.dataset.idx = String(h.matchIdx);
+                    if (h.isCode) span.title = '代码块内：需手动点击';
+                    span.textContent = text.slice(h.localStart, h.localEnd);
+                    frag.appendChild(span);
+                    cur = h.localEnd;
+                }
+                if (cur < text.length) frag.appendChild(parentDoc.createTextNode(text.slice(cur)));
+                if (item.node.parentNode) item.node.parentNode.replaceChild(frag, item.node);
+            });
+
+            return { html: tempDiv.innerHTML, matches: verifiedMatches };
+        }
 
         // 組合「套用了劃詞編輯框目前內容的草稿全文」
         function buildDraftFullText() {
@@ -2921,6 +3111,38 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             $saveBtn.text(n > 0 ? `确认 (含 ${n} 处替换)` : '确认');
         }
 
+        function scrollToMatch(idx) {
+            if (idx < 0 || !isPreviewMode) return;
+            const box = $fullPreview[0];
+            if (!box) return;
+            const el = box.querySelector(`.tank-rep-hit[data-idx="${idx}"]`);
+            if (!el) return;
+            // 若命中在收起的 <details> 裡，自動展開再定位到頂端
+            let p = el.parentNode;
+            while (p && p !== box) {
+                if (p.tagName === 'DETAILS' && !p.open) p.open = true;
+                p = p.parentNode;
+            }
+            const elRect = el.getBoundingClientRect();
+            const boxRect = box.getBoundingClientRect();
+            box.scrollTop += (elRect.top - boxRect.top) - 10;
+        }
+
+        function refreshPreviewHighlights(shouldScroll = false) {
+            const q = $repFind.val();
+            const repVal = $repWith.val();
+            const spans = $fullPreview[0] ? $fullPreview[0].querySelectorAll('.tank-rep-hit') : [];
+            for (const sp of spans) {
+                const i = Number(sp.dataset.idx);
+                const isSel = selectedSet.has(i);
+                sp.classList.toggle('is-selected', isSel);
+                sp.classList.toggle('is-current', !isSel && i === currentIdx);
+                sp.classList.toggle('is-del', isSel && repVal === '');
+                sp.textContent = isSel ? (repVal === '' ? q : repVal) : q;
+            }
+            if (shouldScroll && currentIdx >= 0) scrollToMatch(currentIdx);
+        }
+
         function setPreviewMode(on, jumpFirst = false) {
             isPreviewMode = on;
             $repFraction.toggleClass('is-preview', on);
@@ -2930,67 +3152,14 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 if (jumpFirst && currentMatches.length > 0) {
                     currentIdx = 0;
                     refreshPreviewHighlights(true);
-                } else if (currentIdx >= 0) {
-                    scrollToMatch(currentIdx);
+                } else {
+                    refreshPreviewHighlights(currentIdx >= 0);
                 }
             } else {
                 $fullPreview.hide();
                 $editor.show();
             }
             refreshReplaceUI();
-        }
-
-        function scrollToMatch(idx) {
-            if (idx < 0 || !isPreviewMode) return;
-            const box = $fullPreview[0];
-            if (!box) return;
-            const el = box.querySelector(`.tank-rep-hit[data-idx="${idx}"]`);
-            if (!el) return;
-            const elRect = el.getBoundingClientRect();
-            const boxRect = box.getBoundingClientRect();
-            box.scrollTop += (elRect.top - boxRect.top) - 10;
-        }
-
-        function renderPreviewDOM() {
-            if (!currentScan) { $fullPreview.empty(); return; }
-            const visStr = currentScan.str;
-            const q = $repFind.val();
-            const repVal = $repWith.val();
-            let html = '';
-            let cursor = 0;
-
-            for (let i = 0; i < currentMatches.length; i++) {
-                const m = currentMatches[i];
-                if (m.visStart > cursor) html += escapeHtml(visStr.slice(cursor, m.visStart));
-                const isSel = selectedSet.has(i);
-                const cls = ['tank-rep-hit'];
-                if (isSel) cls.push('is-selected');
-                else if (i === currentIdx) cls.push('is-current');
-                if (m.isCode) cls.push('is-code');
-                if (isSel && repVal === '') cls.push('is-del');
-
-                const showText = isSel ? (repVal === '' ? q : repVal) : q;
-                const tip = m.isCode ? ' title="代码块内：需手动点击"' : '';
-                html += `<span class="${cls.join(' ')}" data-idx="${i}"${tip}>${escapeHtml(showText)}</span>`;
-                cursor = m.visEnd;
-            }
-            if (cursor < visStr.length) html += escapeHtml(visStr.slice(cursor));
-            $fullPreview.html(html);
-        }
-
-        function refreshPreviewHighlights(shouldScroll = false) {
-            const q = $repFind.val();
-            const repVal = $repWith.val();
-            const spans = $fullPreview[0] ? $fullPreview[0].querySelectorAll('.tank-rep-hit') : [];
-            for (let i = 0; i < spans.length; i++) {
-                const sp = spans[i];
-                const isSel = selectedSet.has(i);
-                sp.classList.toggle('is-selected', isSel);
-                sp.classList.toggle('is-current', !isSel && i === currentIdx);
-                sp.classList.toggle('is-del', isSel && repVal === '');
-                sp.textContent = isSel ? (repVal === '' ? q : repVal) : q;
-            }
-            if (shouldScroll && currentIdx >= 0) scrollToMatch(currentIdx);
         }
 
         function refreshReplaceUI() {
@@ -3004,12 +3173,12 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         function runReplaceSearch(resetSelection = true) {
             const q = $repFind.val();
             if (!q) {
-                currentScan = null;
                 currentMatches = [];
                 currentIdx = -1;
                 selectedSet.clear();
                 isAllReplaceActive = false;
                 preAllReplaceSnapshot = null;
+                $fullPreview.empty();
                 $repControls.hide();
                 if (isPreviewMode) setPreviewMode(false);
                 updateConfirmLabel();
@@ -3017,8 +3186,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             }
 
             const { fullText } = buildDraftFullText();
-            const res = findReplaceMatches(fullText, q);
-            currentScan = res.scan;
+            const res = buildRenderedReplacePreview(fullText, q);
             currentMatches = res.matches;
 
             if (resetSelection) {
@@ -3031,13 +3199,13 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             }
 
             $repControls.css('display', 'flex');
-            renderPreviewDOM();
+            $fullPreview.html(res.html);
+            refreshPreviewHighlights(isPreviewMode && currentIdx >= 0);
             refreshReplaceUI();
-            if (isPreviewMode && currentIdx >= 0) scrollToMatch(currentIdx);
         }
 
         if (!isError) {
-// 展開 / 折疊替換欄（折疊時切回選詞編輯框，並保留所有已標紅項目到點確認）
+            // 展開 / 折疊替換欄（折疊時切回選詞編輯框，並保留所有已標紅項目到點確認）
             $replaceBtn.on('click', (e) => {
                 e.stopPropagation();
                 isReplaceBarOpen = !isReplaceBarOpen;
@@ -3079,7 +3247,6 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 if (!isPreviewMode) {
                     currentIdx = currentMatches.length - 1;
                     setPreviewMode(true, false);
-                    refreshPreviewHighlights(true);
                 } else {
                     currentIdx = (currentIdx - 1 + currentMatches.length) % currentMatches.length;
                     refreshPreviewHighlights(true);
@@ -3094,7 +3261,6 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 if (!isPreviewMode) {
                     currentIdx = 0;
                     setPreviewMode(true, false);
-                    refreshPreviewHighlights(true);
                 } else {
                     currentIdx = (currentIdx + 1) % currentMatches.length;
                     refreshPreviewHighlights(true);
@@ -3112,7 +3278,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     for (let i = 0; i < currentMatches.length; i++) {
                         if (!currentMatches[i].isCode) nonCodeIndices.push(i);
                     }
-                    if (nonCodeIndices.length === 0) return; // 全在代碼塊內時不自動全換
+                    if (nonCodeIndices.length === 0) return;
 
                     preAllReplaceSnapshot = new Set(selectedSet);
                     nonCodeIndices.forEach(i => selectedSet.add(i));
@@ -3127,8 +3293,12 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 refreshReplaceUI();
             });
 
+            // 防止誤點預覽框裡的超鏈接跳轉頁面
+            $fullPreview.on('click', 'a', (e) => { e.preventDefault(); });
+
             // 預覽框裡單點高亮：白/黃 ↔ 紅（已替換預覽）
             $fullPreview.on('click', '.tank-rep-hit', function(e) {
+                e.preventDefault();
                 e.stopPropagation();
                 const idx = Number(this.dataset.idx);
                 if (Number.isNaN(idx) || idx < 0 || idx >= currentMatches.length) return;
@@ -3138,7 +3308,6 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
 
                 if (wasSelected) {
                     selectedSet.delete(idx);
-                    // 全換模式下手動點掉任一非代碼塊項目 → 自動退出全換狀態（外框變回灰色）
                     if (isAllReplaceActive && !currentMatches[idx].isCode) {
                         isAllReplaceActive = false;
                         preAllReplaceSnapshot = null;
@@ -3157,7 +3326,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 const oldBoundaryEnd = extractObj.start + lastDetokenizedLen;
                 lastDetokenizedLen = detokenizedLen;
 
-                if (!$repFind.val() || !currentMatches.length) return;
+                if (!$repFind.val()) return;
 
                 const mapKeySet = (idxSet) => {
                     const keys = new Set();
@@ -3172,8 +3341,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 const oldSelKeys = mapKeySet(selectedSet);
                 const oldSnapKeys = preAllReplaceSnapshot ? mapKeySet(preAllReplaceSnapshot) : null;
 
-                const res = findReplaceMatches(fullText, $repFind.val());
-                currentScan = res.scan;
+                const res = buildRenderedReplacePreview(fullText, $repFind.val());
                 currentMatches = res.matches;
 
                 const newSel = new Set();
@@ -3187,7 +3355,8 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 preAllReplaceSnapshot = newSnap;
                 if (currentIdx >= currentMatches.length) currentIdx = currentMatches.length > 0 ? 0 : -1;
 
-                renderPreviewDOM();
+                $fullPreview.html(res.html);
+                refreshPreviewHighlights(false);
                 refreshReplaceUI();
             });
         }
@@ -3390,11 +3559,11 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     background: rgba(239, 68, 68, 0.12);
                 }
 
-/* 全文預覽框（對應 Safari 搜索白/黃高亮＋點擊變紅替換預覽） */
+/* 全文預覽框（渲染版＋Safari 搜索白／黃高亮＋點擊變紅替換預覽） */
                 .tank-full-preview {
                     width: 100%;
                     min-height: 80px;
-                    max-height: 220px;
+                    max-height: 240px;
                     overflow-y: auto;
                     background: var(--SmartThemeBlurTintColor);
                     color: var(--SmartThemeBodyColor);
@@ -3403,26 +3572,36 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     padding: 12px;
                     font-size: 14px;
                     line-height: 1.7;
-                    white-space: pre-wrap;
+                    white-space: normal;
                     word-break: break-word;
                     user-select: none;
                 }
+                .tank-full-preview.mes_text {
+                    padding: 12px !important;
+                    margin: 0 !important;
+                    max-width: none !important;
+                    width: 100% !important;
+                    overflow-y: auto !important;
+                }
+                .tank-full-preview > :first-child { margin-top: 0; }
+                .tank-full-preview > :last-child { margin-bottom: 0; }
+                .tank-full-preview q::before, .tank-full-preview q::after { content: ""; }
                 .tank-rep-hit {
-                    background: #ffffff;
-                    color: #111827;
+                    background: #ffffff !important;
+                    color: #111827 !important;
                     border-radius: 3px;
                     padding: 0 2px;
                     cursor: pointer;
                     transition: background-color 0.12s ease;
                 }
                 .tank-rep-hit.is-current {
-                    background: #facc15;
-                    color: #111827;
+                    background: #facc15 !important;
+                    color: #111827 !important;
                     font-weight: 600;
                 }
                 .tank-rep-hit.is-selected {
-                    background: #ef4444;
-                    color: #ffffff;
+                    background: #ef4444 !important;
+                    color: #ffffff !important;
                     font-weight: 600;
                 }
                 .tank-rep-hit.is-selected.is-del {
