@@ -327,7 +327,161 @@ jQuery(() => {
 
         return { str, map };
     }
+// 🔍 詞彙替換專用全文掃描：複用反引號/標籤/圖片/網址/實體護盾，額外跳過 <style>/<script>
+    function buildReplaceScanMap(rawText) {
+        if (!rawText) return { str: '', map: [] };
+        let str = '';
+        const map = [];
+        const lowerRaw = rawText.toLowerCase();
+        let i = 0;
+        const skipTails = new Set();
+        const tickState = { inCodeUntil: -1, inCodeCloseLen: 0 };
 
+        while (i < rawText.length) {
+            if (rawText[i] === '`') {
+                const nextI = skipBackticks(rawText, i, tickState);
+                if (nextI !== i) { i = nextI; continue; }
+            }
+
+            const inCode = i < tickState.inCodeUntil;
+
+            // 1. HTML 註釋
+            if (!inCode && rawText.startsWith('<!--', i)) {
+                const end = rawText.indexOf('-->', i + 4);
+                i = end === -1 ? rawText.length : end + 3;
+                continue;
+            }
+
+            // 1b. <style> / <script> 整塊跳過（防狀態欄 CSS/JS 誤傷）
+            if (!inCode && rawText[i] === '<') {
+                if (lowerRaw.startsWith('<style', i) && /[\s>]/.test(rawText[i + 6] || '')) {
+                    const closeIdx = lowerRaw.indexOf('</style>', i + 6);
+                    i = closeIdx === -1 ? rawText.length : closeIdx + 8;
+                    continue;
+                }
+                if (lowerRaw.startsWith('<script', i) && /[\s>]/.test(rawText[i + 7] || '')) {
+                    const closeIdx = lowerRaw.indexOf('</script>', i + 7);
+                    i = closeIdx === -1 ? rawText.length : closeIdx + 9;
+                    continue;
+                }
+            }
+
+            // 2. HTML 標籤（<br> 保留換行避免兩行黏在一起）
+            if (!inCode && rawText[i] === '<' && (/[a-zA-Z]/.test(rawText[i + 1] || '') || (rawText[i + 1] === '/' && /[a-zA-Z]/.test(rawText[i + 2] || '')))) {
+                const end = getHtmlTagEnd(rawText, i);
+                if (end !== -1) {
+                    if (/^<br\s*\/?>$/i.test(rawText.slice(i, end + 1))) {
+                        str += '\n';
+                        map.push({ start: i, end: end + 1, inCode: false, synthetic: true });
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+
+            // 2b. Markdown 圖片
+            if (!inCode && rawText[i] === '!' && rawText[i + 1] === '[') {
+                const closeBracket = findBalanced(rawText, i + 2, '[', ']');
+                if (closeBracket !== -1 && rawText[closeBracket + 1] === '(') {
+                    const closeParen = findBalanced(rawText, closeBracket + 2, '(', ')', true);
+                    if (closeParen !== -1) { i = closeParen + 1; continue; }
+                }
+            }
+
+            // 3. Markdown 鏈接（只保留可見文字）
+            if (!inCode && rawText[i] === '[') {
+                const closeBracket = findBalanced(rawText, i + 1, '[', ']');
+                if (closeBracket !== -1 && rawText[closeBracket + 1] === '(') {
+                    const closeParen = findBalanced(rawText, closeBracket + 2, '(', ')', true);
+                    if (closeParen !== -1) { skipTails.add(closeBracket); i++; continue; }
+                }
+            }
+
+            // 3b. ](url) 尾段跳過
+            if (!inCode && rawText[i] === ']' && rawText[i + 1] === '(' && skipTails.has(i)) {
+                const closeParen = findBalanced(rawText, i + 2, '(', ')', true);
+                if (closeParen !== -1) { i = closeParen + 1; continue; }
+            }
+
+            // 4. Markdown 格式符
+            if (!inCode && (rawText[i] === '*' || rawText[i] === '_' || rawText[i] === '~' || rawText[i] === '`')) {
+                if (rawText[i + 1] === rawText[i] && rawText[i] !== '`') { i += 2; continue; }
+                i++; continue;
+            }
+
+            // 5. HTML 實體
+            if (!inCode && rawText[i] === '&') {
+                const semi = rawText.indexOf(';', i + 1);
+                if (semi !== -1 && semi - i <= 35 && /^&[a-zA-Z0-9#]+;$/.test(rawText.substring(i, semi + 1))) {
+                    const decoded = decodeEntity(rawText.substring(i, semi + 1));
+                    if (decoded) {
+                        for (const ch of decoded) {
+                            str += ch;
+                            const cell = { start: i, end: semi + 1, inCode, synthetic: false };
+                            map.push(cell);
+                            if (ch.length === 2) map.push(cell);
+                        }
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // 6. 一般字符
+            const char = String.fromCodePoint(rawText.codePointAt(i));
+            str += char;
+            const cell = { start: i, end: i + char.length, inCode, synthetic: false };
+            map.push(cell);
+            if (char.length === 2) map.push(cell);
+            i += char.length;
+        }
+
+        return { str, map };
+    }
+
+    // 精確匹配（簡繁嚴格不通用，並阻斷橫跨 HTML 標籤 / Markdown 符號的殘缺匹配）
+    function findReplaceMatches(rawText, query) {
+        const scan = buildReplaceScanMap(rawText);
+        const matches = [];
+        if (!query) return { scan, matches };
+
+        let pos = 0;
+        const qLen = query.length;
+        while (true) {
+            const idx = scan.str.indexOf(query, pos);
+            if (idx === -1) break;
+
+            let safe = true;
+            let isCode = false;
+            for (let k = idx; k < idx + qLen; k++) {
+                const cur = scan.map[k];
+                if (!cur || cur.synthetic) { safe = false; break; }
+                if (cur.inCode) isCode = true;
+                if (k > idx) {
+                    const prev = scan.map[k - 1];
+                    // 檢查字與字之間是否夾了被跳過的標籤/格式符（例如 **這**裡）
+                    if (prev.start !== cur.start && prev.end !== cur.start) {
+                        safe = false; break;
+                    }
+                }
+            }
+
+            if (safe) {
+                matches.push({
+                    visStart: idx,
+                    visEnd: idx + qLen,
+                    rawStart: scan.map[idx].start,
+                    rawEnd: scan.map[idx + qLen - 1].end,
+                    isCode
+                });
+                pos = idx + qLen;
+            } else {
+                pos = idx + 1;
+            }
+        }
+        return { scan, matches };
+    }
+    
     // HTML 实体解码（包含浏览器黑科技全量覆盖 + 毫秒级性能缓存芯片）
     let _entityDecoder = null;
     const _entityCache = Object.create(null);
@@ -1352,29 +1506,51 @@ jQuery(() => {
             ? `<div style="color:#ef4444; font-size:13px; font-weight:bold; text-align:center; padding:8px; background:rgba(239,68,68,0.15); border-radius:8px; border:1px solid rgba(239,68,68,0.3);">⚠️ 检测到当前楼层正在生成，强行保存将覆盖新内容！</div>`
             : '';
 
-        // 🌟 时光机右上角按钮（角标计数）
+// 🌟 頂部按鈕（改用 flex 排成一列，避免手機窄屏與標題重疊）
         const historyBtnUI = hasHistory
-            ? `<div id="tank-history-btn" title="查看历史版本" style="position:absolute; top:15px; right:15px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none;
- color:var(--SmartThemeEmColor); border-radius:10px; font-size:16px; z-index:100; transition:all 0.2s; user-select:none;"> <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:relative; left:1px; top:1px;"><polyline points="3 4 3 9 8 9"></polyline><path d="M4.5 15a8 8 0 1 0 2-11.5L3 9"></path><line x1="12" y1="8" x2="12" y2="12.5"></line><line x1="12" y1="12.5" x2="15" y2="15"></line></svg>
-<span style="position:absolute; top:-5px; right:-5px; min-width:16px; height:16px; padding:0 4px; background:var(--SmartThemeEmColor); color:var(--SmartThemeBlurTintColor); border-radius:8px; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; border:1.5px solid var(--SmartThemeBlurTintColor);">${historyArr.length}</span></div>`
+            ? `<div id="tank-history-btn" title="查看历史版本" style="position:relative; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; font-size:16px; transition:all 0.2s; user-select:none;"> <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:relative; left:1px; top:1px;"><polyline points="3 4 3 9 8 9"></polyline><path d="M4.5 15a8 8 0 1 0 2-11.5L3 9"></path><line x1="12" y1="8" x2="12" y2="12.5"></line><line x1="12" y1="12.5" x2="15" y2="15"></line></svg>
+<span style="position:absolute; top:-4px; right:-4px; min-width:16px; height:16px; padding:0 4px; background:var(--SmartThemeEmColor); color:var(--SmartThemeBlurTintColor); border-radius:8px; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; border:1.5px solid var(--SmartThemeBlurTintColor);">${historyArr.length}</span></div>`
             : '';
 
-        // 🧹 扫把按钮：有历史按钮时排在它左边，没有时自己站到最右上角
-        const broomRight = hasHistory ? 59 : 15;
-        const broomBtnUI = isError ? '' : `<div id="tank-clear-btn" title="清空编辑框（不会保存）" style="position:absolute; top:15px; right:${broomRight}px; cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; z-index:100; transition:all 0.2s; user-select:none;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="position:relative; top:-1px;"><path d="M18.2 4L15.4 10.4"/><path d="M11.2 12.7C12.2 8.4 19 10.3 18.2 14.6Z"/><path d="M11.2 12.7Q8.8 15.1 5.8 16.9Q11.2 19.6 16.4 20.1Q18.6 17.7 18.2 14.6"/><path d="M10.1 18.7L11.7 16.3M13.5 19.6L15 17.2"/><path fill="currentColor" stroke="none" d="M9 3.9Q9.7 5.4 11.2 6.1Q9.7 6.8 9 8.3Q8.3 6.8 6.8 6.1Q8.3 5.4 9 3.9ZM6.25 8.3Q6.72 9.28 7.7 9.75Q6.72 10.22 6.25 11.2Q5.78 10.22 4.8 9.75Q5.78 9.28 6.25 8.3Z"/></svg></div>`;
+        const broomBtnUI = isError ? '' : `<div id="tank-clear-btn" title="清空编辑框（不会保存）" style="cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; transition:all 0.2s; user-select:none;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="position:relative; top:-1px;"><path d="M18.2 4L15.4 10.4"/><path d="M11.2 12.7C12.2 8.4 19 10.3 18.2 14.6Z"/><path d="M11.2 12.7Q8.8 15.1 5.8 16.9Q11.2 19.6 16.4 20.1Q18.6 17.7 18.2 14.6"/><path d="M10.1 18.7L11.7 16.3M13.5 19.6L15 17.2"/><path fill="currentColor" stroke="none" d="M9 3.9Q9.7 5.4 11.2 6.1Q9.7 6.8 9 8.3Q8.3 6.8 6.8 6.1Q8.3 5.4 9 3.9ZM6.25 8.3Q6.72 9.28 7.7 9.75Q6.72 10.22 6.25 11.2Q5.78 10.22 4.8 9.75Q5.78 9.28 6.25 8.3Z"/></svg></div>`;
+
+        // 🔁 詞彙替換按鈕（排在清空編輯框左邊）
+        const replaceBtnUI = isError ? '' : `<div id="tank-replace-btn" title="全文词汇替换" style="cursor:pointer; width:36px; height:36px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; color:var(--SmartThemeEmColor); border-radius:10px; transition:all 0.2s; user-select:none;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg></div>`;
+
+        const replaceBarUI = isError ? '' : `
+            <div id="tank-replace-bar" class="tank-rep-bar">
+                <div class="tank-rep-row">
+                    <input id="tank-rep-find" class="tank-rep-input" type="text" placeholder="原词" autocomplete="off" />
+                    <span class="tank-rep-label">替换为</span>
+                    <input id="tank-rep-with" class="tank-rep-input" type="text" placeholder="留空则是删除" autocomplete="off" />
+                </div>
+                <div id="tank-rep-controls" class="tank-rep-controls" style="display:none;">
+                    <button id="tank-rep-fraction" class="tank-rep-fraction" type="button" title="点击切换全文预览 / 划词编辑框">0/0</button>
+                    <div class="tank-rep-nav">
+                        <button id="tank-rep-prev" class="tank-rep-tri" type="button" title="上一个"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><polygon points="16 4 6 12 16 20 16 4"/></svg></button>
+                        <button id="tank-rep-next" class="tank-rep-tri" type="button" title="下一个"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><polygon points="8 4 18 12 8 20 8 4"/></svg></button>
+                    </div>
+                    <button id="tank-rep-all" class="tank-rep-all" type="button">全部替换</button>
+                </div>
+            </div>
+        `;
 
         const $mask = $(`
-
         <div id="ultra-surgery-mask" style="position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.6);z-index:2147483647;display:flex;align-items:center;justify-content:center;">
-            <div style="position:relative; width:90%; max-width:500px; background:var(--SmartThemeBlurTintColor); border:2px solid var(--SmartThemeBorderColor); border-radius:15px; backdrop-filter:blur(10px); padding:20px; box-shadow:0 10px 40px var(--black50a); display:flex; flex-direction:column; gap:15px;">
-                
-                ${historyBtnUI}
-                ${broomBtnUI}
-
-                <div style="font-size:13px; font-weight:bold; opacity:0.7;color:var(--SmartThemeEmColor);">💌 Nuyoah | 第 ${mesid} 楼</div>
+            <div style="position:relative; width:90%; max-width:500px; background:var(--SmartThemeBlurTintColor); border:2px solid var(--SmartThemeBorderColor); border-radius:15px; backdrop-filter:blur(10px); padding:20px; box-shadow:0 10px 40px var(--black50a); display:flex; flex-direction:column; gap:12px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                    <div style="font-size:13px; font-weight:bold; opacity:0.7; color:var(--SmartThemeEmColor); white-space:nowrap;">💌 Nuyoah | 第 ${mesid} 楼</div>
+                    <div id="tank-top-actions" style="display:flex; align-items:center; gap:4px;">
+                        ${replaceBtnUI}
+                        ${broomBtnUI}
+                        ${historyBtnUI}
+                    </div>
+                </div>
                 ${warningUI}
+                ${replaceBarUI}
                 <textarea id="st-tank-editor" style="width:100%; background:var(--SmartThemeBlurTintColor); color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:12px; font-size:14px; line-height:1.6; outline:none; resize:none; font-family:inherit;">
 ${escapeHtml(rawResultText)}</textarea>
+                <div id="tank-full-preview" class="tank-full-preview" style="display:none;"></div>
                 
                 <div id="tank-btn-group" style="display:flex; justify-content:center; gap:30px; margin-top:5px;">
                     ${isError ? '' : '<button id="tank-save-btn" style="background:transparent; color:#4ade80; border:none; padding:8px 28px; border-radius:8px; cursor:pointer; font-weight:bold; font-size:16px; box-shadow:none; min-width:90px;">确认</button>'}
@@ -1385,6 +1561,16 @@ ${escapeHtml(rawResultText)}</textarea>
     `).appendTo(window.parent.document.body);
 
         const $editor = $mask.find('#st-tank-editor');
+        const $fullPreview = $mask.find('#tank-full-preview');
+
+        // 🔁 替換欄／預覽模式狀態（掛在這裡方便時光機進出時自動折疊與還原）
+        let isReplaceBarOpen = false;
+        let isPreviewMode = false;
+        function foldReplaceBar() {
+            isReplaceBarOpen = false;
+            $mask.find('#tank-replace-bar').removeClass('is-open');
+            $mask.find('#tank-replace-btn').removeClass('is-active');
+        }
 
         // 🌟 时光机点击逻辑：L2 列表（搜索）+ L3 详情（Diff 荧光笔）
         if (hasHistory) {
@@ -2374,10 +2560,11 @@ ${escapeHtml(rawResultText)}</textarea>
 
             // ====== L2：历史列表（带一键关闭与联动搜索） ======
             function _showHistoryView() {
+foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 $editor.hide();
+                $fullPreview.hide();
                 $mask.find('#tank-btn-group').hide();
-
-                $mask.find('#tank-history-btn, #tank-clear-btn').hide();
+                $mask.find('#tank-top-actions').hide();
 
                 const $historyView = $(`
                 <div id="tank-history-view" class="l3-shell" style="gap:8px;">
@@ -2455,13 +2642,12 @@ ${escapeHtml(rawResultText)}</textarea>
                 $search.on('input', () => _renderCards($search.val()));
 
                 // 绑定两个关闭动作
-                $historyView.find('#tank-history-back').on('click', () => {
+                    $historyView.find('#tank-history-back').on('click', () => {
                     $historyView.remove();
-                    $editor.show();
+                    if (isPreviewMode) $fullPreview.show();
+                    else $editor.show();
                     $mask.find('#tank-btn-group').show();
-
-                    $mask.find('#tank-history-btn, #tank-clear-btn').show();
-
+                    $mask.find('#tank-top-actions').show();
                 });
                 $historyView.find('#tank-history-close').on('click', () => {
                     $mask.remove();
@@ -2473,56 +2659,380 @@ ${escapeHtml(rawResultText)}</textarea>
             $mask.find('#tank-history-btn').on('click', _showHistoryView);
         }
 
+// ==================== 🔁 全文詞彙替換引擎 ====================
+        let currentScan = null;
+        let currentMatches = [];
+        let currentIdx = -1;
+        let selectedSet = new Set();
+        let isAllReplaceActive = false;
+        let preAllReplaceSnapshot = null;
+        let lastDetokenizedLen = isError ? 0 : (extractObj.end - extractObj.start);
+
+        const $replaceBtn = $mask.find('#tank-replace-btn');
+        const $replaceBar = $mask.find('#tank-replace-bar');
+        const $repFind = $mask.find('#tank-rep-find');
+        const $repWith = $mask.find('#tank-rep-with');
+        const $repControls = $mask.find('#tank-rep-controls');
+        const $repFraction = $mask.find('#tank-rep-fraction');
+        const $repPrev = $mask.find('#tank-rep-prev');
+        const $repNext = $mask.find('#tank-rep-next');
+        const $repAll = $mask.find('#tank-rep-all');
+        const $saveBtn = $mask.find('#tank-save-btn');
+
+        // 組合「套用了劃詞編輯框目前內容的草稿全文」
+        function buildDraftFullText() {
+            if (isError) return { fullText: rawText, missingTokens: 0, editorChanged: false, detokenizedLen: 0 };
+            const newText = $editor.val();
+            if (newText === rawResultText) {
+                return { fullText: rawText, missingTokens: 0, editorChanged: false, detokenizedLen: extractObj.end - extractObj.start };
+            }
+            let missingTokens = 0;
+            let detokenizedText = newText;
+            if (extractObj.tokens) {
+                for (const [tokenId, urlPart] of extractObj.tokens.entries()) {
+                    if (!newText.includes(tokenId)) missingTokens++;
+                    else detokenizedText = detokenizedText.split(tokenId).join(urlPart);
+                }
+            }
+            const fullText = rawText.substring(0, extractObj.start) + detokenizedText + rawText.substring(extractObj.end);
+            return { fullText, missingTokens, editorChanged: true, detokenizedLen: detokenizedText.length };
+        }
+
+        function updateConfirmLabel() {
+            if (!$saveBtn.length) return;
+            const n = selectedSet.size;
+            $saveBtn.text(n > 0 ? `确认 (含 ${n} 处替换)` : '确认');
+        }
+
+        function setPreviewMode(on, jumpFirst = false) {
+            isPreviewMode = on;
+            $repFraction.toggleClass('is-preview', on);
+            if (on) {
+                $editor.hide();
+                $fullPreview.show();
+                if (jumpFirst && currentMatches.length > 0) {
+                    currentIdx = 0;
+                    refreshPreviewHighlights(true);
+                } else if (currentIdx >= 0) {
+                    scrollToMatch(currentIdx);
+                }
+            } else {
+                $fullPreview.hide();
+                $editor.show();
+            }
+            refreshReplaceUI();
+        }
+
+        function scrollToMatch(idx) {
+            if (idx < 0 || !isPreviewMode) return;
+            const box = $fullPreview[0];
+            if (!box) return;
+            const el = box.querySelector(`.tank-rep-hit[data-idx="${idx}"]`);
+            if (!el) return;
+            const elRect = el.getBoundingClientRect();
+            const boxRect = box.getBoundingClientRect();
+            box.scrollTop += (elRect.top - boxRect.top) - 10;
+        }
+
+        function renderPreviewDOM() {
+            if (!currentScan) { $fullPreview.empty(); return; }
+            const visStr = currentScan.str;
+            const q = $repFind.val();
+            const repVal = $repWith.val();
+            let html = '';
+            let cursor = 0;
+
+            for (let i = 0; i < currentMatches.length; i++) {
+                const m = currentMatches[i];
+                if (m.visStart > cursor) html += escapeHtml(visStr.slice(cursor, m.visStart));
+                const isSel = selectedSet.has(i);
+                const cls = ['tank-rep-hit'];
+                if (isSel) cls.push('is-selected');
+                else if (i === currentIdx) cls.push('is-current');
+                if (m.isCode) cls.push('is-code');
+                if (isSel && repVal === '') cls.push('is-del');
+
+                const showText = isSel ? (repVal === '' ? q : repVal) : q;
+                const tip = m.isCode ? ' title="代码块内：需手动点击"' : '';
+                html += `<span class="${cls.join(' ')}" data-idx="${i}"${tip}>${escapeHtml(showText)}</span>`;
+                cursor = m.visEnd;
+            }
+            if (cursor < visStr.length) html += escapeHtml(visStr.slice(cursor));
+            $fullPreview.html(html);
+        }
+
+        function refreshPreviewHighlights(shouldScroll = false) {
+            const q = $repFind.val();
+            const repVal = $repWith.val();
+            const spans = $fullPreview[0] ? $fullPreview[0].querySelectorAll('.tank-rep-hit') : [];
+            for (let i = 0; i < spans.length; i++) {
+                const sp = spans[i];
+                const isSel = selectedSet.has(i);
+                sp.classList.toggle('is-selected', isSel);
+                sp.classList.toggle('is-current', !isSel && i === currentIdx);
+                sp.classList.toggle('is-del', isSel && repVal === '');
+                sp.textContent = isSel ? (repVal === '' ? q : repVal) : q;
+            }
+            if (shouldScroll && currentIdx >= 0) scrollToMatch(currentIdx);
+        }
+
+        function refreshReplaceUI() {
+            const total = currentMatches.length;
+            const curDisp = total > 0 && currentIdx >= 0 ? currentIdx + 1 : 0;
+            $repFraction.text(`${curDisp}/${total}`);
+            $repAll.toggleClass('is-active', isAllReplaceActive);
+            updateConfirmLabel();
+        }
+
+        function runReplaceSearch(resetSelection = true) {
+            const q = $repFind.val();
+            if (!q) {
+                currentScan = null;
+                currentMatches = [];
+                currentIdx = -1;
+                selectedSet.clear();
+                isAllReplaceActive = false;
+                preAllReplaceSnapshot = null;
+                $repControls.hide();
+                if (isPreviewMode) setPreviewMode(false);
+                updateConfirmLabel();
+                return;
+            }
+
+            const { fullText } = buildDraftFullText();
+            const res = findReplaceMatches(fullText, q);
+            currentScan = res.scan;
+            currentMatches = res.matches;
+
+            if (resetSelection) {
+                selectedSet.clear();
+                isAllReplaceActive = false;
+                preAllReplaceSnapshot = null;
+                currentIdx = currentMatches.length > 0 ? 0 : -1;
+            } else if (currentIdx >= currentMatches.length) {
+                currentIdx = currentMatches.length > 0 ? 0 : -1;
+            }
+
+            $repControls.css('display', 'flex');
+            renderPreviewDOM();
+            refreshReplaceUI();
+            if (isPreviewMode && currentIdx >= 0) scrollToMatch(currentIdx);
+        }
+
+        if (!isError) {
+            // 展開 / 折疊替換欄（折疊保留所有已標紅項目到點確認）
+            $replaceBtn.on('click', (e) => {
+                e.stopPropagation();
+                isReplaceBarOpen = !isReplaceBarOpen;
+                $replaceBar.toggleClass('is-open', isReplaceBarOpen);
+                $replaceBtn.toggleClass('is-active', isReplaceBarOpen);
+                if (isReplaceBarOpen && !$repFind.val()) {
+                    setTimeout(() => $repFind.focus(), 50);
+                }
+            });
+
+            // 繁體輸入法（IME）防抖：選字完成再搜
+            let isFindComposing = false;
+            $repFind.on('compositionstart', () => { isFindComposing = true; });
+            $repFind.on('compositionend', () => { isFindComposing = false; runReplaceSearch(true); });
+            $repFind.on('input', () => { if (!isFindComposing) runReplaceSearch(true); });
+
+            // 修改「替換為」時，已標紅的預覽字即時刷新
+            $repWith.on('input', () => {
+                if (currentMatches.length > 0) refreshPreviewHighlights(false);
+            });
+
+            // 點擊分數：切換 全文預覽框 ↔ 劃詞編輯框（進全文預覽永遠跳到第 1 條）
+            $repFraction.on('click', (e) => {
+                e.stopPropagation();
+                if (!isPreviewMode) {
+                    if (currentMatches.length === 0) return;
+                    setPreviewMode(true, true);
+                } else {
+                    setPreviewMode(false);
+                }
+            });
+
+            // 上一個（左空心三角，循環）
+            $repPrev.on('click', (e) => {
+                e.stopPropagation();
+                if (currentMatches.length === 0) return;
+                if (!isPreviewMode) {
+                    currentIdx = currentMatches.length - 1;
+                    setPreviewMode(true, false);
+                    refreshPreviewHighlights(true);
+                } else {
+                    currentIdx = (currentIdx - 1 + currentMatches.length) % currentMatches.length;
+                    refreshPreviewHighlights(true);
+                }
+                refreshReplaceUI();
+            });
+
+            // 下一個（右空心三角，循環）
+            $repNext.on('click', (e) => {
+                e.stopPropagation();
+                if (currentMatches.length === 0) return;
+                if (!isPreviewMode) {
+                    currentIdx = 0;
+                    setPreviewMode(true, false);
+                    refreshPreviewHighlights(true);
+                } else {
+                    currentIdx = (currentIdx + 1) % currentMatches.length;
+                    refreshPreviewHighlights(true);
+                }
+                refreshReplaceUI();
+            });
+
+            // 全部替換（代碼塊內不自動標紅；支援記憶進入前已選項目，再點一次反悔退出）
+            $repAll.on('click', (e) => {
+                e.stopPropagation();
+                if (currentMatches.length === 0) return;
+
+                if (!isAllReplaceActive) {
+                    const nonCodeIndices = [];
+                    for (let i = 0; i < currentMatches.length; i++) {
+                        if (!currentMatches[i].isCode) nonCodeIndices.push(i);
+                    }
+                    if (nonCodeIndices.length === 0) return; // 全在代碼塊內時不自動全換
+
+                    preAllReplaceSnapshot = new Set(selectedSet);
+                    nonCodeIndices.forEach(i => selectedSet.add(i));
+                    isAllReplaceActive = true;
+                    if (!isPreviewMode) setPreviewMode(true, true);
+                } else {
+                    selectedSet = preAllReplaceSnapshot ? new Set(preAllReplaceSnapshot) : new Set();
+                    preAllReplaceSnapshot = null;
+                    isAllReplaceActive = false;
+                }
+                refreshPreviewHighlights(false);
+                refreshReplaceUI();
+            });
+
+            // 預覽框裡單點高亮：白/黃 ↔ 紅（已替換預覽）
+            $fullPreview.on('click', '.tank-rep-hit', function(e) {
+                e.stopPropagation();
+                const idx = Number(this.dataset.idx);
+                if (Number.isNaN(idx) || idx < 0 || idx >= currentMatches.length) return;
+
+                const wasSelected = selectedSet.has(idx);
+                currentIdx = idx;
+
+                if (wasSelected) {
+                    selectedSet.delete(idx);
+                    // 全換模式下手動點掉任一非代碼塊項目 → 自動退出全換狀態（外框變回灰色）
+                    if (isAllReplaceActive && !currentMatches[idx].isCode) {
+                        isAllReplaceActive = false;
+                        preAllReplaceSnapshot = null;
+                    }
+                } else {
+                    selectedSet.add(idx);
+                }
+                refreshPreviewHighlights(false);
+                refreshReplaceUI();
+            });
+
+            // 若在劃詞框改了字，自動校準既有標紅座標，確保兩邊改動不打架
+            $editor.on('input', () => {
+                const { fullText, detokenizedLen } = buildDraftFullText();
+                const delta = detokenizedLen - lastDetokenizedLen;
+                const oldBoundaryEnd = extractObj.start + lastDetokenizedLen;
+                lastDetokenizedLen = detokenizedLen;
+
+                if (!$repFind.val() || !currentMatches.length) return;
+
+                const mapKeySet = (idxSet) => {
+                    const keys = new Set();
+                    idxSet.forEach(i => {
+                        const m = currentMatches[i];
+                        if (!m) return;
+                        const shift = m.rawStart >= oldBoundaryEnd ? delta : 0;
+                        keys.add(`${m.rawStart + shift}:${m.rawEnd + shift}`);
+                    });
+                    return keys;
+                };
+                const oldSelKeys = mapKeySet(selectedSet);
+                const oldSnapKeys = preAllReplaceSnapshot ? mapKeySet(preAllReplaceSnapshot) : null;
+
+                const res = findReplaceMatches(fullText, $repFind.val());
+                currentScan = res.scan;
+                currentMatches = res.matches;
+
+                const newSel = new Set();
+                const newSnap = oldSnapKeys ? new Set() : null;
+                currentMatches.forEach((m, i) => {
+                    const key = `${m.rawStart}:${m.rawEnd}`;
+                    if (oldSelKeys.has(key)) newSel.add(i);
+                    if (newSnap && oldSnapKeys.has(key)) newSnap.add(i);
+                });
+                selectedSet = newSel;
+                preAllReplaceSnapshot = newSnap;
+                if (currentIdx >= currentMatches.length) currentIdx = currentMatches.length > 0 ? 0 : -1;
+
+                renderPreviewDOM();
+                refreshReplaceUI();
+            });
+        }
+
         // 🧹 只清空编辑框，不保存；要生效必须用户自己点确认
         $mask.find('#tank-clear-btn').on('click', (e) => {
             e.stopPropagation();
+            if (isPreviewMode) setPreviewMode(false);
             $editor.val('').trigger('input').focus();
         });
 
         $mask.find('#tank-cancel-btn').on('click', () => $mask.remove());
 
         if (!isError) {
-            $mask.find('#tank-save-btn').on('click', async () => {
-                const newText = $editor.val();
-                if (newText === rawResultText) { $mask.remove(); return; }
+            $saveBtn.on('click', async () => {
+                const { fullText: draftFull, missingTokens, editorChanged } = buildDraftFullText();
+                const selectedIndices = Array.from(selectedSet).sort((a, b) => b - a);
 
-                // 🌟 核心破坏性拦截：检查 Emoji 占位符是否存活！
-                let missingTokens = 0;
-                let detokenizedText = newText;
-
-                if (extractObj.tokens) {
-                    for (const [tokenId, urlPart] of extractObj.tokens.entries()) {
-                        if (!newText.includes(tokenId)) {
-                            missingTokens++;
-                        // 用户手贱/故意删了占位符，不回填了，意味着底层链接将随之灰飞烟灭！
-                        } else {
-                        // 👑 修复虫洞1：用劈裂缝合法全量替换，彻底免疫 V8 引擎的 $ 符号污染漏洞！
-                            detokenizedText = detokenizedText.split(tokenId).join(urlPart);
-                        }
-                    }
+                if (!editorChanged && selectedIndices.length === 0) {
+                    $mask.remove();
+                    return;
                 }
 
                 // 🚨 触发破坏性警告！
                 if (missingTokens > 0) {
                     const proceed = window.parent.confirm(`⚠️ 警告：检测到您删除了 ${missingTokens} 个 [🔗隐形网址]！\n\n如果点击【确定】，这些链接/图片将被永久销毁（用户自己行为，自己买单）。\n\n如果您手滑删错了，请点击【取消】默默擦屁股，返回弹窗。`);
-                    if (!proceed) return; // 拦截保存！让用户留在弹窗里
+                    if (!proceed) return;
                 }
 
                 const targetMsg = getMessageObj(mesid);
-
                 if (!targetMsg) { window.parent.alert('❌ 系统底层找不到该消息！'); $mask.remove(); return; }
 
                 const currentRaw = targetMsg.mes;
+                const repVal = $repWith.val();
                 let updatedFullText;
 
                 if (currentRaw === rawText) {
-                    updatedFullText = rawText.substring(0, extractObj.start) + detokenizedText + rawText.substring(extractObj.end);
+                    updatedFullText = draftFull;
+                    // 從後往前替換，座標絕不偏移
+                    for (const idx of selectedIndices) {
+                        const m = currentMatches[idx];
+                        if (!m) continue;
+                        updatedFullText = updatedFullText.substring(0, m.rawStart) + repVal + updatedFullText.substring(m.rawEnd);
+                    }
                 } else {
+                    if (selectedIndices.length > 0) {
+                        window.parent.alert('⚠️ 消息在弹窗打开期间被外部改动过，为防全文替换错位，已取消保存。');
+                        $mask.remove();
+                        return;
+                    }
                     const proceed = window.parent.confirm('⚠️ 消息在弹窗打开期间被改动过，点【确定】智能保存。');
                     if (!proceed) { $mask.remove(); return; }
                     const isOriginalIntact = currentRaw.substring(extractObj.start, extractObj.end) === extractObj.rawChunk;
-                    if (isOriginalIntact) updatedFullText = currentRaw.substring(0, extractObj.start) + detokenizedText + currentRaw.substring(extractObj.end);
-                    else { window.parent.alert('❌ 底层结构剧变，强制取消！'); $mask.remove(); return; }
+                    if (isOriginalIntact) {
+                        let detokenizedText = $editor.val();
+                        if (extractObj.tokens) {
+                            for (const [tokenId, urlPart] of extractObj.tokens.entries()) {
+                                if (detokenizedText.includes(tokenId)) detokenizedText = detokenizedText.split(tokenId).join(urlPart);
+                            }
+                        }
+                        updatedFullText = currentRaw.substring(0, extractObj.start) + detokenizedText + currentRaw.substring(extractObj.end);
+                    } else {
+                        window.parent.alert('❌ 底层结构剧变，强制取消！'); $mask.remove(); return;
+                    }
                 }
 
                 // 💾 🌟 历史快照大招：chat_id+mesid 双绑，最多 3 版本，新版插队最前
@@ -2559,6 +3069,149 @@ ${escapeHtml(rawResultText)}</textarea>
                     display: none !important;
                     width: 0 !important;
                     height: 0 !important;
+                }
+                /* 🔁 詞彙替換欄與全文預覽樣式 */
+                #tank-replace-btn.is-active {
+                    background: color-mix(in srgb, var(--SmartThemeEmColor) 18%, transparent) !important;
+                }
+                .tank-rep-bar {
+                    display: none;
+                    flex-direction: column;
+                    gap: 8px;
+                    padding: 9px 10px;
+                    background: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
+                    border: 1px solid var(--SmartThemeBorderColor);
+                    border-radius: 10px;
+                }
+                .tank-rep-bar.is-open { display: flex; }
+                .tank-rep-row {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                }
+                .tank-rep-input {
+                    flex: 1;
+                    min-width: 0;
+                    background: var(--SmartThemeBlurTintColor);
+                    color: var(--SmartThemeBodyColor);
+                    border: 1px solid var(--SmartThemeBorderColor);
+                    border-radius: 7px;
+                    padding: 6px 8px;
+                    font-size: 13px;
+                    outline: none;
+                    font-family: inherit;
+                }
+                .tank-rep-input:focus { border-color: var(--SmartThemeEmColor); }
+                .tank-rep-label {
+                    flex: 0 0 auto;
+                    font-size: 12px;
+                    color: var(--SmartThemeBodyColor);
+                    opacity: 0.7;
+                    white-space: nowrap;
+                }
+                .tank-rep-controls {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                }
+                .tank-rep-fraction {
+                    background: transparent;
+                    border: 1px solid var(--SmartThemeBorderColor);
+                    color: var(--SmartThemeBodyColor);
+                    border-radius: 7px;
+                    padding: 3px 10px;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    font-family: inherit;
+                    transition: all 0.2s;
+                }
+                .tank-rep-fraction.is-preview {
+                    border-color: var(--SmartThemeEmColor);
+                    color: var(--SmartThemeEmColor);
+                    background: color-mix(in srgb, var(--SmartThemeEmColor) 14%, transparent);
+                }
+                .tank-rep-nav {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                }
+                .tank-rep-tri {
+                    width: 30px;
+                    height: 26px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    background: transparent;
+                    border: 1px solid var(--SmartThemeBorderColor);
+                    border-radius: 7px;
+                    color: var(--SmartThemeBodyColor);
+                    cursor: pointer;
+                    padding: 0;
+                    opacity: 0.85;
+                    transition: all 0.15s;
+                }
+                .tank-rep-tri:hover { opacity: 1; border-color: var(--SmartThemeEmColor); color: var(--SmartThemeEmColor); }
+                .tank-rep-all {
+                    background: transparent;
+                    border: 1.5px solid rgba(156, 163, 175, 0.55);
+                    color: var(--SmartThemeBodyColor);
+                    border-radius: 7px;
+                    padding: 3px 10px;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    font-family: inherit;
+                    transition: all 0.2s;
+                }
+                .tank-rep-all.is-active {
+                    border-color: #ef4444;
+                    color: #ef4444;
+                    background: rgba(239, 68, 68, 0.12);
+                }
+
+/* 全文預覽框（對應 Safari 搜索白/黃高亮＋點擊變紅替換預覽） */
+                .tank-full-preview {
+                    width: 100%;
+                    min-height: 80px;
+                    max-height: 220px;
+                    overflow-y: auto;
+                    background: var(--SmartThemeBlurTintColor);
+                    color: var(--SmartThemeBodyColor);
+                    border: 1px solid var(--SmartThemeBorderColor);
+                    border-radius: 8px;
+                    padding: 12px;
+                    font-size: 14px;
+                    line-height: 1.7;
+                    white-space: pre-wrap;
+                    word-break: break-word;
+                    user-select: none;
+                }
+                .tank-rep-hit {
+                    background: #ffffff;
+                    color: #111827;
+                    border-radius: 3px;
+                    padding: 0 2px;
+                    cursor: pointer;
+                    transition: background-color 0.12s ease;
+                }
+                .tank-rep-hit.is-current {
+                    background: #facc15;
+                    color: #111827;
+                    font-weight: 600;
+                }
+                .tank-rep-hit.is-selected {
+                    background: #ef4444;
+                    color: #ffffff;
+                    font-weight: 600;
+                }
+                .tank-rep-hit.is-selected.is-del {
+                    text-decoration: line-through;
+                    text-decoration-thickness: 1.8px;
+                }
+                .tank-rep-hit.is-code {
+                    outline: 1px dashed rgba(148, 163, 184, 0.75);
                 }
             </style>
         `);
