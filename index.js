@@ -2310,8 +2310,8 @@ ${escapeHtml(rawResultText)}</textarea>
                     .diff-card .diff-tag { flex-shrink:0; font-size:11.5px; font-weight:700; padding:2px 7px; border-radius:6px; line-height:1.5; margin-top:2px; user-select:none; }
                     .diff-card .diff-old .diff-tag { color:#e11d48; background:rgba(225,29,72,0.12); }
                     .diff-card .diff-new .diff-tag { color:#10b981; background:rgba(16,185,129,0.14); }
-                    .diff-card .diff-old .diff-tag::before { content:'改前'; }
-                    .diff-card .diff-new .diff-tag::before { content:'改后'; }
+                    .diff-card .diff-old .diff-tag::before { content:'旧版'; }
+                    .diff-card .diff-new .diff-tag::before { content:'当前'; }
                     .diff-card .diff-old:only-child .diff-tag::before { content:'已删'; }
                     .diff-card .diff-new:only-child .diff-tag::before { content:'新增'; }
                     .diff-card .diff-content { flex:1; min-width:0; word-break:break-word; }
