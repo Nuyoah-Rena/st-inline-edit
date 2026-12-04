@@ -2883,7 +2883,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         let selectedSet = new Set();
         let isAllReplaceActive = false;
         let preAllReplaceSnapshot = null;
-        let lastDetokenizedLen = isError ? 0 : (extractObj.end - extractObj.start);
+        let lastDraftFull = isError ? '' : rawText; 
 
         const $replaceBtn = $mask.find('#tank-replace-btn');
         const $replaceBar = $mask.find('#tank-replace-bar');
@@ -3348,20 +3348,29 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
 
             // 若在劃詞框改了字，自動校準既有標紅座標，確保兩邊改動不打架
             $editor.on('input', () => {
-                const { fullText, detokenizedLen } = buildDraftFullText();
-                const delta = detokenizedLen - lastDetokenizedLen;
-                const oldBoundaryEnd = extractObj.start + lastDetokenizedLen;
-                lastDetokenizedLen = detokenizedLen;
+                const { fullText } = buildDraftFullText();
+                const oldFull = lastDraftFull;
+                lastDraftFull = fullText;
 
                 if (!$repFind.val()) return;
+
+                // 新旧全文比对：前后相同的部分不动，只认出中间真正改了的那一段
+                const minLen = Math.min(oldFull.length, fullText.length);
+                let pre = 0;
+                while (pre < minLen && oldFull[pre] === fullText[pre]) pre++;
+                let suf = 0;
+                while (suf < minLen - pre && oldFull[oldFull.length - 1 - suf] === fullText[fullText.length - 1 - suf]) suf++;
+                const oldChangeEnd = oldFull.length - suf;
+                const delta = fullText.length - oldFull.length;
 
                 const mapKeySet = (idxSet) => {
                     const keys = new Set();
                     idxSet.forEach(i => {
                         const m = currentMatches[i];
                         if (!m) return;
-                        const shift = m.rawStart >= oldBoundaryEnd ? delta : 0;
-                        keys.add(`${m.rawStart + shift}:${m.rawEnd + shift}`);
+                        if (m.rawEnd <= pre) keys.add(`${m.rawStart}:${m.rawEnd}`);                                   // 在改动前面：不动
+                        else if (m.rawStart >= oldChangeEnd) keys.add(`${m.rawStart + delta}:${m.rawEnd + delta}`);   // 在改动后面：整体平移
+                        // 改到这一处本身：这处已经不是原来的字，放弃标红
                     });
                     return keys;
                 };
