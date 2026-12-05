@@ -75,6 +75,11 @@ jQuery(() => {
         return chat[mesid] || null;
     }
 
+    // ⏳ 这层是否正在生成：停止按钮可见，且这层就是最后一楼（流式输出写的永远是最后一楼）
+    function isMesGenerating(mesid) {
+        return $parentDoc.find('#mes_stop').is(':visible') && mesid === chat.length - 1;
+    }
+
     // 🎨 用酒馆原生渲染器渲染一段 Markdown（与楼层显示一致：带正则、按 user/char 区分）
     function renderMessageHtml(mdText, mesid) {
         if (!mdText) return '';
@@ -773,8 +778,9 @@ jQuery(() => {
         const rawStart = dnaMap[dnaStart][0];
         const rawEnd = dnaMap[dnaStart + selectedDNA.length - 1][1];
 
-        const left = expandBlackLeft(rawText, rawStart);
-        const right = expandBlackRight(rawText, rawEnd);
+        const edge = getEdgePunct(selectedText);
+        const left = expandBlackLeft(rawText, rawStart, edge.head);
+        const right = expandBlackRight(rawText, rawEnd, edge.tail);
 
         const fStart = rawStart - left;
         const fEnd = rawEnd + right;
@@ -985,8 +991,9 @@ jQuery(() => {
             const absEnd = winner.seg.start + relativeEnd;
 
             // 挂载吸铁石吸附（确保边界的排版符号能带上，绝不多吸无关正文）
-            const left = expandBlackLeft(rawText, absStart);
-            const right = expandBlackRight(rawText, absEnd);
+            const edge = getEdgePunct(selectedText);
+            const left = expandBlackLeft(rawText, absStart, edge.head);
+            const right = expandBlackRight(rawText, absEnd, edge.tail);
 
             const fStart = absStart - left;
             const fEnd = absEnd + right;
@@ -1203,11 +1210,30 @@ jQuery(() => {
         return cachedNotebook;
     }
 
-    // 🧲 2. 黑磁铁 (宽容)：查笔记本瞬移，并顺手清理标点垃圾，遇【真实文字】或【换行】停
-    function expandBlackLeft(raw, from) {
+    // 🧲 2. 黑磁铁 (宽容)：查笔记本瞬移 + 吸 Markdown 格式符；
+    //    标点 / 空格【只吸用户真的选中了的】（按选区两头的标点逐字核对），遇【真实文字】或【换行】停
+    //    —— 防止选「apple」却把两边空格、选「她笑了」却把「：」「。」一起吸进编辑框，改完就被吞掉
+
+    // 取选区头尾的非文字部分（标点、空格、符号），例如「“她笑了。”」→ head「“」tail「。”」
+    function getEdgePunct(selectedText) {
+        const chars = Array.from((selectedText || '').trim());
+        const isWord = c => /[\p{L}\p{N}]/u.test(c);
+        let h = 0;
+        while (h < chars.length && !isWord(chars[h])) h++;
+        let t = chars.length;
+        while (t > h && !isWord(chars[t - 1])) t--;
+        return { head: chars.slice(0, h), tail: chars.slice(t) };
+    }
+
+    const _isBlank = c => c === ' ' || c === '\t' || c === '\u00a0' || c === '\u3000';
+    const _isMdSymbol = c => c === '*' || c === '_' || c === '~' || c === '`';
+
+    function expandBlackLeft(raw, from, wantChars = []) {
         const { jumpLeft } = getDecorationNotebook(raw);
         let pos = from;
         let absorbed = 0;
+        let wi = wantChars.length - 1; // 从选区开头的标点里，由右往左逐个核对
+        let lastWasBlank = false;
         while (pos > 0) {
             // 🛡️ 查地图：左脚跟踩到贴纸边界了吗？直接瞬移跨越！
             if (jumpLeft.has(pos)) {
@@ -1228,16 +1254,29 @@ jQuery(() => {
             if (testChar === '\n' || testChar === '\r') break;
             if (/[\p{L}\p{N}]/u.test(testChar)) break;
 
+            if (_isMdSymbol(testChar)) {
+                // 加粗 / 斜体等格式符：页面上看不见，照吸
+            } else if (wi >= 0 && (testChar === wantChars[wi] || (_isBlank(testChar) && _isBlank(wantChars[wi])))) {
+                lastWasBlank = _isBlank(testChar);
+                wi--;
+            } else if (lastWasBlank && _isBlank(testChar)) {
+                // 页面会把连续空格合并成一个，原文多出来的空格一并带上
+            } else {
+                break; // 用户没选中的标点 / 空格：不吸
+            }
+
             absorbed += charLen;
             pos -= charLen;
         }
         return absorbed;
     }
 
-    function expandBlackRight(raw, from) {
+    function expandBlackRight(raw, from, wantChars = []) {
         const { jumpRight } = getDecorationNotebook(raw);
         let pos = from;
         let absorbed = 0;
+        let wi = 0; // 从选区结尾的标点里，由左往右逐个核对
+        let lastWasBlank = false;
         while (pos < raw.length) {
             // 🛡️ 查地图：右脚尖踩到贴纸起点了吗？直接瞬移跨越！
             if (jumpRight.has(pos)) {
@@ -1256,6 +1295,17 @@ jQuery(() => {
 
             if (testChar === '\n' || testChar === '\r') break;
             if (/[\p{L}\p{N}]/u.test(testChar)) break;
+
+            if (_isMdSymbol(testChar)) {
+                // 格式符照吸
+            } else if (wi < wantChars.length && (testChar === wantChars[wi] || (_isBlank(testChar) && _isBlank(wantChars[wi])))) {
+                lastWasBlank = _isBlank(testChar);
+                wi++;
+            } else if (lastWasBlank && _isBlank(testChar)) {
+                // 合并空格兜底
+            } else {
+                break;
+            }
 
             absorbed += charLen;
             pos += charLen;
@@ -1408,6 +1458,7 @@ jQuery(() => {
             if (!$mes.length) return;
             const mesid = +$mes.attr('mesid');
             if (isNaN(mesid)) return;
+            if (isMesGenerating(mesid)) return; // 这层还在写，不出铅笔，免得改到一半被覆盖
 
             currentMesidForPencil = mesid;
 
@@ -1454,6 +1505,7 @@ jQuery(() => {
         $pencil.hide(); // 点击瞬间隐藏铅笔
 
         if (savedSelection && currentMesidForPencil !== null) {
+            if (isMesGenerating(currentMesidForPencil)) return; // 铅笔出来后才开始生成的情况
             const msgObj = getMessageObj(currentMesidForPencil);
             const rawText = msgObj ? msgObj.mes : null;
 
@@ -1497,11 +1549,6 @@ jQuery(() => {
         const historyArr = (window.nuyoahTimeMachine && window.nuyoahTimeMachine.get(chatKey)) || [];
         const hasHistory = historyArr.length > 0;
 
-        // 正在生成 = 停止按钮可见，且这层就是最后一楼（流式输出写的永远是最后一楼）
-        const isThisMesGenerating = $parentDoc.find('#mes_stop').is(':visible') && mesid === chat.length - 1;
-        const warningUI = isThisMesGenerating
-            ? `<div style="color:#ef4444; font-size:13px; font-weight:bold; text-align:center; padding:8px; background:rgba(239,68,68,0.15); border-radius:8px; border:1px solid rgba(239,68,68,0.3);">⚠️ 检测到当前楼层正在生成，强行保存将覆盖新内容！</div>`
-            : '';
 
 // 🌟 頂部按鈕（改用 flex 排成一列，避免手機窄屏與標題重疊）
         const historyBtnUI = hasHistory
@@ -1543,7 +1590,6 @@ jQuery(() => {
                         ${historyBtnUI}
                     </div>
                 </div>
-                ${warningUI}
                 ${replaceBarUI}
                 <textarea id="st-tank-editor" style="width:100%; background:var(--SmartThemeBlurTintColor); color:var(--SmartThemeBodyColor); border:1px solid var(--SmartThemeBorderColor); border-radius:8px; padding:12px; font-size:14px; line-height:1.6; outline:none; resize:none; font-family:inherit;">
 ${escapeHtml(rawResultText)}</textarea>
