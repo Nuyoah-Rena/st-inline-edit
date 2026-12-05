@@ -1,9 +1,9 @@
-import { saveChatDebounced, updateMessageBlock } from '../../../../script.js';
+import { saveChatDebounced, updateMessageBlock, messageFormatting, getCurrentChatId, eventSource, event_types, chat } from '../../../../script.js';
 jQuery(() => {
     let savedSelection = '';
     const $parentDoc = $(window.parent.document);
 
-    // 🌟 老板发明的神级外挂：全局时光机存储库！
+    // 🌟 老板发明的神级外挂：全局时光机存储库！（仅存内存，刷新页面即清空）
     window.nuyoahTimeMachine = window.nuyoahTimeMachine || new Map();
 
     // 🌟 老板发明的神级外挂：打包与 Emoji Token 压缩机！
@@ -70,15 +70,39 @@ jQuery(() => {
         };
     }
 
-    // 🔧 通用消息对象获取器
+    // 🔧 消息对象获取器（直接读酒馆的 chat 数组，切换聊天后也会自动指向新聊天）
     function getMessageObj(mesid) {
-        if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
-            const ctx = SillyTavern.getContext();
-            if (ctx && ctx.chat) return ctx.chat[mesid];
+        return chat[mesid] || null;
+    }
+
+    // 🎨 用酒馆原生渲染器渲染一段 Markdown（与楼层显示一致：带正则、按 user/char 区分）
+    function renderMessageHtml(mdText, mesid) {
+        if (!mdText) return '';
+        const msgObj = getMessageObj(mesid);
+        try {
+            return messageFormatting(mdText, msgObj?.name ?? '', !!msgObj?.is_system, !!msgObj?.is_user, mesid);
+        } catch (e) {
+            return escapeHtml(mdText).replace(/\n/g, '<br>');
         }
-        if (typeof SillyTavern !== 'undefined' && SillyTavern.chat) return SillyTavern.chat[mesid];
-        if (window.parent.SillyTavern && window.parent.SillyTavern.chat) return window.parent.SillyTavern.chat[mesid];
-        return null;
+    }
+
+    // 💾 时光机：把旧版本塞进该楼层的历史栈（最新在前，最多 3 个）
+    function pushHistory(chatKey, text) {
+        const arr = window.nuyoahTimeMachine.get(chatKey) || [];
+        arr.unshift({ text, time: Date.now() });
+        if (arr.length > 3) arr.length = 3;
+        window.nuyoahTimeMachine.set(chatKey, arr);
+    }
+
+    // 🔗 把编辑框里的 [🔗隐形网址N] / [🖼️隐形图片N] 还原成真身
+    function detokenize(text, tokens) {
+        let out = text;
+        if (tokens) {
+            for (const [tokenId, original] of tokens.entries()) {
+                if (out.includes(tokenId)) out = out.split(tokenId).join(original);
+            }
+        }
+        return out;
     }
 
     // 🔄 统一更新消息并保持 UI 状态（无脑双保险版）
@@ -95,30 +119,12 @@ jQuery(() => {
             targetMsg.swipes[targetMsg.swipe_id] = newText;
         }
 
-        // 1. 先按酒館原生編輯流程刷新該樓 DOM
-        if (typeof updateMessageBlock === 'function') {
-            updateMessageBlock(mesid, targetMsg);
-        } else if (typeof window.parent.updateMessageBlock === 'function') {
-            window.parent.updateMessageBlock(mesid, targetMsg);
-        }
-
-        // 2. 廣播 MESSAGE_UPDATED（只通知編輯更新，不觸發偽 swipe 的 CHARACTER_MESSAGE_RENDERED）
-        try {
-            const _ctx = SillyTavern.getContext();
-            await _ctx.eventSource.emit(_ctx.eventTypes.MESSAGE_UPDATED, mesid);
-        } catch (e) {}
-
-        // 3. 優先走酒館原生保存（若兜底走到 setChatMessages 也強制關掉 refresh 防誤觸發翻頁）
-        if (typeof saveChatDebounced === 'function') {
-            saveChatDebounced();
-        } else if (typeof window.parent.saveChatDebounced === 'function') {
-            window.parent.saveChatDebounced();
-        } else if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
-            const ctx = SillyTavern.getContext();
-            if (ctx && typeof ctx.saveChat === 'function') await ctx.saveChat();
-        } else if (typeof window.parent.setChatMessages === 'function') {
-            try { await window.parent.setChatMessages([{ message_id: mesid, message: newText }], { refresh: 'none' }); } catch (e) {}
-        }
+        // 與酒館原生「編輯→完成」同一套流程：MESSAGE_EDITED → 重繪該樓 → MESSAGE_UPDATED → 保存
+        // （不觸發 CHARACTER_MESSAGE_RENDERED，避免被當成新生成 / swipe）
+        try { await eventSource.emit(event_types.MESSAGE_EDITED, mesid); } catch (e) { console.error('[划词编辑] MESSAGE_EDITED', e); }
+        updateMessageBlock(mesid, targetMsg);
+        try { await eventSource.emit(event_types.MESSAGE_UPDATED, mesid); } catch (e) { console.error('[划词编辑] MESSAGE_UPDATED', e); }
+        saveChatDebounced();
 
         setTimeout(() => {
             const $newDetails = $parentDoc.find(`.mes[mesid="${mesid}"]`).find('details');
@@ -233,7 +239,7 @@ jQuery(() => {
     function buildVisibleMap(rawText) {
         if (!rawText) return { str: '', map:[] };
         let str = '';
-        let map = [];
+        const map = [];
         let i = 0;
         const skipTails = new Set();
         const tickState = { inCodeUntil: -1, inCodeCloseLen: 0 };
@@ -536,7 +542,7 @@ jQuery(() => {
     function getRawDNA(rawText) {
         if (!rawText) return { str: '', map:[] };
         let str = '';
-        let map = [];
+        const map = [];
         const isAlphaNum = /^[\p{L}\p{N}]$/u;
         let i = 0;
         const skipTails = new Set();
@@ -770,8 +776,8 @@ jQuery(() => {
         const left = expandBlackLeft(rawText, rawStart);
         const right = expandBlackRight(rawText, rawEnd);
 
-        let fStart = rawStart - left;
-        let fEnd = rawEnd + right;
+        const fStart = rawStart - left;
+        const fEnd = rawEnd + right;
 
         return packageResult(rawText, fStart, fEnd);
 
@@ -982,8 +988,8 @@ jQuery(() => {
             const left = expandBlackLeft(rawText, absStart);
             const right = expandBlackRight(rawText, absEnd);
 
-            let fStart = absStart - left;
-            let fEnd = absEnd + right;
+            const fStart = absStart - left;
+            const fEnd = absEnd + right;
 
             return packageResult(rawText, fStart, fEnd);
         }
@@ -1019,7 +1025,7 @@ jQuery(() => {
             // ==========================================
             // 专治渲染器死机：遇到颜文字链接等没被渲染出的原样乱码，直接霸王硬上弓！
             if (matchCount === 0) {
-                let nakedMatches = [];
+                const nakedMatches = [];
                 let sFrom = 0;
                 while (true) {
                     const idx = rawText.indexOf(selectedText, sFrom);
@@ -1075,8 +1081,8 @@ jQuery(() => {
                     const left = expandStrictLeft(rawText, rawStart);
                     const right = expandStrictRight(rawText, rawEnd);
 
-                    let fStart = rawStart - left;
-                    let fEnd = rawEnd + right;
+                    const fStart = rawStart - left;
+                    const fEnd = rawEnd + right;
 
                     return packageResult(rawText, fStart, fEnd);
                 }
@@ -1096,8 +1102,8 @@ jQuery(() => {
         const left = expandStrictLeft(rawText, rawStart);
         const right = expandStrictRight(rawText, rawEnd);
 
-        let fStart = rawStart - left;
-        let fEnd = rawEnd + right;
+        const fStart = rawStart - left;
+        const fEnd = rawEnd + right;
 
         return packageResult(rawText, fStart, fEnd);
     }
@@ -1487,22 +1493,12 @@ jQuery(() => {
         const rawResultText = isError ? extractObj : extractObj.text;
 
         // 🌟 探测这层楼有没有后悔药（chat_id + mesid 双绑，防切换聊天串线）
-        const chatKey = (function() {
-            let cid = '';
-            try {
-                if (typeof window.parent.getCurrentChatId === 'function') {
-                    cid = window.parent.getCurrentChatId() || '';
-                } else if (window.parent.SillyTavern && typeof window.parent.SillyTavern.getContext === 'function') {
-                    const ctx = window.parent.SillyTavern.getContext();
-                    cid = ctx.chatId || ctx.characterId || '';
-                }
-            } catch (e) {}
-            return `${cid}__${mesid}`;
-        })();
+        const chatKey = `${getCurrentChatId() || ''}__${mesid}`;
         const historyArr = (window.nuyoahTimeMachine && window.nuyoahTimeMachine.get(chatKey)) || [];
         const hasHistory = historyArr.length > 0;
 
-        const isThisMesGenerating = $chat.find(`.mes[mesid="${mesid}"]`).find('.typing_cursor, img[src*="typing"], .mes_typing').length > 0;
+        // 正在生成 = 停止按钮可见，且这层就是最后一楼（流式输出写的永远是最后一楼）
+        const isThisMesGenerating = $parentDoc.find('#mes_stop').is(':visible') && mesid === chat.length - 1;
         const warningUI = isThisMesGenerating
             ? `<div style="color:#ef4444; font-size:13px; font-weight:bold; text-align:center; padding:8px; background:rgba(239,68,68,0.15); border-radius:8px; border:1px solid rgba(239,68,68,0.3);">⚠️ 检测到当前楼层正在生成，强行保存将覆盖新内容！</div>`
             : '';
@@ -1682,13 +1678,6 @@ ${escapeHtml(rawResultText)}</textarea>
                     .l3-content q::before, .l3-content q::after { content: ""; }
                     .l3-content.raw-mode { font-family: "SF Mono", "Menlo", "Consolas", monospace; white-space:pre-wrap; }
                     
-                    /* 👑 解决问题1：全新的块级 Diff 样式，绝不破坏排版！ */
-                    .l3-content .diff-paragraph { display:block; background:color-mix(in srgb, var(--SmartThemeEmColor) 14%, transparent); border-left:3px solid color-mix(in srgb, var(--SmartThemeEmColor) 60%, transparent); border-radius:0 6px 6px 0; padding:6px 10px; margin:4px -10px; }
-                    .l3-content .diff-paragraph .diff-tag { display:inline-block; font-size:10px; padding:1px 6px; background:var(--SmartThemeEmColor); color:var(--SmartThemeBlurTintColor); border-radius:999px; margin-right:6px; font-weight:700; vertical-align:middle; letter-spacing:1px; }
-                    /* 闭灯状态下隐藏 Diff */
-                    .l3-content.no-highlight .diff-paragraph { background:transparent; border:none; padding:0; margin:0; }
-                    .l3-content.no-highlight .diff-tag { display:none; }
-                    
                     .l3-content .search-match { background:color-mix(in srgb, var(--SmartThemeEmColor) 55%, transparent); color:var(--SmartThemeBodyColor); border-radius:3px; padding:0 2px; font-weight:600; }
                     .l3-content .search-match.current { background:var(--SmartThemeEmColor); color:var(--SmartThemeBlurTintColor); box-shadow:0 0 8px color-mix(in srgb, var(--SmartThemeEmColor) 60%, transparent); outline:1px solid var(--SmartThemeEmColor); }
 
@@ -1711,20 +1700,7 @@ ${escapeHtml(rawResultText)}</textarea>
                 const parentDoc = window.parent.document;
 
                 // 单独渲染单块 Markdown/HTML（各块完全隔离，彻底杜绝跨行标签/正则吞噬全楼）
-                function _renderMd(mdText) {
-                    if (!mdText) return '';
-                    try {
-                        if (window.parent.SillyTavern && window.parent.SillyTavern.getContext) {
-                            const ctx = window.parent.SillyTavern.getContext();
-                            if (typeof ctx.messageFormatting === 'function') {
-                                return ctx.messageFormatting(mdText, 'Character', false, false, mesid);
-                            }
-                        } else if (typeof window.parent.messageFormatting === 'function') {
-                            return window.parent.messageFormatting(mdText, 'Character', false, false, mesid);
-                        }
-                    } catch (e) {}
-                    return escapeHtml(mdText).replace(/\n/g, '<br>');
-                }
+                const _renderMd = (mdText) => renderMessageHtml(mdText, mesid);
 
                 // 1. 智能切段：兼容 \r\n 及单行 <br> 排版，避免改一字炸整楼
                 function _splitDiffUnits(text) {
@@ -1992,11 +1968,7 @@ ${escapeHtml(rawResultText)}</textarea>
                 }
 
                 // 4. 组装四份视图 HTML（前後 20 字精簡切片：<40 合併、>=40 拆獨立卡片、零省略號）
-                function _countChars(str) {
-                    let c = 0;
-                    for (const _ of str) c++;
-                    return c;
-                }
+                const _countChars = (str) => Array.from(str).length;
                 function _utf16LenFromStart(str, charLimit) {
                     let c = 0, off = 0;
                     for (const ch of str) {
@@ -2764,11 +2736,7 @@ ${escapeHtml(rawResultText)}</textarea>
                     if (!targetMsg) { window.parent.alert('❌ 系统底层找不到该消息！'); $mask.remove(); return; }
 
                     // 💾 恢复前先把"当前状态"也快照进栈，给用户留反悔余地
-                    window.nuyoahTimeMachine = window.nuyoahTimeMachine || new Map();
-                    const _arr = window.nuyoahTimeMachine.get(chatKey) || [];
-                    _arr.unshift({ text: targetMsg.mes, time: Date.now() });
-                    if (_arr.length > 3) _arr.length = 3;
-                    window.nuyoahTimeMachine.set(chatKey, _arr);
+                    pushHistory(chatKey, targetMsg.mes);
 
                     await applyMessageUpdate(mesid, oldText, $parentDoc.find('#chat').scrollTop());
                     $mask.remove();
@@ -2896,25 +2864,6 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         const $repAll = $mask.find('#tank-rep-all');
         const $saveBtn = $mask.find('#tank-save-btn');
 
-        function _renderReplaceMd(mdText) {
-            if (!mdText) return '';
-            const msgObj = getMessageObj(mesid);
-            const chName = (msgObj && msgObj.name) ? msgObj.name : 'Character';
-            const isSystem = !!(msgObj && msgObj.is_system);
-            const isUser = !!(msgObj && msgObj.is_user);
-            try {
-                const ctx = (window.parent.SillyTavern && window.parent.SillyTavern.getContext)
-                    ? window.parent.SillyTavern.getContext()
-                    : (typeof SillyTavern !== 'undefined' && SillyTavern.getContext ? SillyTavern.getContext() : null);
-                if (ctx && typeof ctx.messageFormatting === 'function') {
-                    return ctx.messageFormatting(mdText, chName, isSystem, isUser, mesid);
-                }
-                if (typeof window.parent.messageFormatting === 'function') {
-                    return window.parent.messageFormatting(mdText, chName, isSystem, isUser, mesid);
-                }
-            } catch (e) {}
-            return escapeHtml(mdText).replace(/\n/g, '<br>');
-        }
 
         function _commonSuffixLen(a, b) {
             let i = a.length - 1, j = b.length - 1, c = 0;
@@ -2934,7 +2883,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             const rawMatches = rawRes.matches;
             const visStr = rawRes.scan.str;
 
-            const renderedHtml = _renderReplaceMd(fullText);
+            const renderedHtml = renderMessageHtml(fullText, mesid);
             const parentDoc = window.parent.document;
             const tempDiv = parentDoc.createElement('div');
             tempDiv.innerHTML = renderedHtml;
@@ -3095,13 +3044,12 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 return { fullText: rawText, missingTokens: 0, editorChanged: false, detokenizedLen: extractObj.end - extractObj.start };
             }
             let missingTokens = 0;
-            let detokenizedText = newText;
             if (extractObj.tokens) {
-                for (const [tokenId, urlPart] of extractObj.tokens.entries()) {
+                for (const tokenId of extractObj.tokens.keys()) {
                     if (!newText.includes(tokenId)) missingTokens++;
-                    else detokenizedText = detokenizedText.split(tokenId).join(urlPart);
                 }
             }
+            const detokenizedText = detokenize(newText, extractObj.tokens);
             const fullText = rawText.substring(0, extractObj.start) + detokenizedText + rawText.substring(extractObj.end);
             return { fullText, missingTokens, editorChanged: true, detokenizedLen: detokenizedText.length };
         }
@@ -3418,7 +3366,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
 
                 // 🚨 触发破坏性警告！
                 if (missingTokens > 0) {
-                    const proceed = window.parent.confirm(`⚠️ 警告：检测到您删除了 ${missingTokens} 个 [🔗隐形网址]！\n\n如果点击【确定】，这些链接/图片将被永久销毁（用户自己行为，自己买单）。\n\n如果您手滑删错了，请点击【取消】默默擦屁股，返回弹窗。`);
+                    const proceed = window.parent.confirm(`⚠️ 警告：检测到您删除了 ${missingTokens} 个 [🔗隐形网址] / [🖼️隐形图片] 占位符！\n\n如果点击【确定】，这些链接/图片将被永久销毁（用户自己行为，自己买单）。\n\n如果您手滑删错了，请点击【取消】默默擦屁股，返回弹窗。`);
                     if (!proceed) return;
                 }
 
@@ -3447,12 +3395,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     if (!proceed) { $mask.remove(); return; }
                     const isOriginalIntact = currentRaw.substring(extractObj.start, extractObj.end) === extractObj.rawChunk;
                     if (isOriginalIntact) {
-                        let detokenizedText = $editor.val();
-                        if (extractObj.tokens) {
-                            for (const [tokenId, urlPart] of extractObj.tokens.entries()) {
-                                if (detokenizedText.includes(tokenId)) detokenizedText = detokenizedText.split(tokenId).join(urlPart);
-                            }
-                        }
+                        const detokenizedText = detokenize($editor.val(), extractObj.tokens);
                         updatedFullText = currentRaw.substring(0, extractObj.start) + detokenizedText + currentRaw.substring(extractObj.end);
                     } else {
                         window.parent.alert('❌ 底层结构剧变，强制取消！'); $mask.remove(); return;
@@ -3460,11 +3403,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 }
 
                 // 💾 🌟 历史快照大招：chat_id+mesid 双绑，最多 3 版本，新版插队最前
-                window.nuyoahTimeMachine = window.nuyoahTimeMachine || new Map();
-                const _hisArr = window.nuyoahTimeMachine.get(chatKey) || [];
-                _hisArr.unshift({ text: currentRaw, time: Date.now() });
-                if (_hisArr.length > 3) _hisArr.length = 3;
-                window.nuyoahTimeMachine.set(chatKey, _hisArr);
+                pushHistory(chatKey, currentRaw);
 
                 $mask.remove();
 
