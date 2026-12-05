@@ -1,10 +1,12 @@
-import { saveChatDebounced, updateMessageBlock, messageFormatting, getCurrentChatId, eventSource, event_types, chat } from '../../../../script.js';
+import { saveChatDebounced, updateMessageBlock, messageFormatting, eventSource, event_types, chat, streamingProcessor } from '../../../../script.js';
 jQuery(() => {
     let savedSelection = '';
     const $parentDoc = $(window.parent.document);
 
-    // 🌟 老板发明的神级外挂：全局时光机存储库！（仅存内存，刷新页面即清空）
-    window.nuyoahTimeMachine = window.nuyoahTimeMachine || new Map();
+    // 🌟 老板发明的神级外挂：时光机存储库！
+    // 直接挂在「消息对象」身上（WeakMap），而不是记楼层号：删楼 / 插楼后历史跟着消息走，不会串楼；
+    // 每个 swipe 分开存，左右滑换回复不串。仅存内存：刷新页面、切换聊天后清空。
+    const timeMachine = new WeakMap();
 
     // 🌟 老板发明的神级外挂：打包与 Emoji Token 压缩机！
     function packageResult(rawText, fStart, fEnd) {
@@ -75,9 +77,9 @@ jQuery(() => {
         return chat[mesid] || null;
     }
 
-    // ⏳ 这层是否正在生成：停止按钮可见，且这层就是最后一楼（流式输出写的永远是最后一楼）
+    // ⏳ 这层是否正在被流式输出写入（直接问酒馆的流式处理器，正在写哪层就只拦哪层）
     function isMesGenerating(mesid) {
-        return $parentDoc.find('#mes_stop').is(':visible') && mesid === chat.length - 1;
+        return !!streamingProcessor && !streamingProcessor.isFinished && streamingProcessor.messageId === mesid;
     }
 
     // 🎨 用酒馆原生渲染器渲染一段 Markdown（与楼层显示一致：带正则、按 user/char 区分）
@@ -91,12 +93,20 @@ jQuery(() => {
         }
     }
 
-    // 💾 时光机：把旧版本塞进该楼层的历史栈（最新在前，最多 3 个）
-    function pushHistory(chatKey, text) {
-        const arr = window.nuyoahTimeMachine.get(chatKey) || [];
+    // 💾 时光机：读取 / 塞入该消息（当前 swipe）的历史栈（最新在前，最多 3 个）
+    function getHistory(msgObj) {
+        const perSwipe = msgObj && timeMachine.get(msgObj);
+        return (perSwipe && perSwipe.get(msgObj.swipe_id ?? 0)) || [];
+    }
+    function pushHistory(msgObj, text) {
+        if (!msgObj) return;
+        let perSwipe = timeMachine.get(msgObj);
+        if (!perSwipe) { perSwipe = new Map(); timeMachine.set(msgObj, perSwipe); }
+        const swipeKey = msgObj.swipe_id ?? 0;
+        const arr = perSwipe.get(swipeKey) || [];
         arr.unshift({ text, time: Date.now() });
         if (arr.length > 3) arr.length = 3;
-        window.nuyoahTimeMachine.set(chatKey, arr);
+        perSwipe.set(swipeKey, arr);
     }
 
     // 🔗 把编辑框里的 [🔗隐形网址N] / [🖼️隐形图片N] 还原成真身
@@ -778,9 +788,7 @@ jQuery(() => {
         const rawStart = dnaMap[dnaStart][0];
         const rawEnd = dnaMap[dnaStart + selectedDNA.length - 1][1];
 
-        const edge = getEdgePunct(selectedText);
-        const left = expandBlackLeft(rawText, rawStart, edge.head);
-        const right = expandBlackRight(rawText, rawEnd, edge.tail);
+        const { left, right } = expandForSelection(rawText, rawStart, rawEnd, selectedText);
 
         const fStart = rawStart - left;
         const fEnd = rawEnd + right;
@@ -991,9 +999,7 @@ jQuery(() => {
             const absEnd = winner.seg.start + relativeEnd;
 
             // 挂载吸铁石吸附（确保边界的排版符号能带上，绝不多吸无关正文）
-            const edge = getEdgePunct(selectedText);
-            const left = expandBlackLeft(rawText, absStart, edge.head);
-            const right = expandBlackRight(rawText, absEnd, edge.tail);
+            const { left, right } = expandForSelection(rawText, absStart, absEnd, selectedText);
 
             const fStart = absStart - left;
             const fEnd = absEnd + right;
@@ -1210,11 +1216,10 @@ jQuery(() => {
         return cachedNotebook;
     }
 
-    // 🧲 2. 黑磁铁 (宽容)：查笔记本瞬移 + 吸 Markdown 格式符；
-    //    标点 / 空格【只吸用户真的选中了的】（按选区两头的标点逐字核对），遇【真实文字】或【换行】停
-    //    —— 防止选「apple」却把两边空格、选「她笑了」却把「：」「。」一起吸进编辑框，改完就被吞掉
-
-    // 取选区头尾的非文字部分（标点、空格、符号），例如「“她笑了。”」→ head「“」tail「。”」
+    // 🧲 选区吸附调度（给引擎二、三用）：
+    //    选区头/尾【没带】标点 → 用引擎一的严格磁铁（只吸标签、格式符、实体、行首符号，不吸标点空格）
+    //    选区头/尾【带了】标点 → 照旧用黑磁铁兜底全吸，只把最外侧多吸的空格退回去
+    //    修复：选「apple」得到「 apple 」、选「她笑了」得到「：她笑了。」，改完空格 / 标点被吞
     function getEdgePunct(selectedText) {
         const chars = Array.from((selectedText || '').trim());
         const isWord = c => /[\p{L}\p{N}]/u.test(c);
@@ -1222,18 +1227,32 @@ jQuery(() => {
         while (h < chars.length && !isWord(chars[h])) h++;
         let t = chars.length;
         while (t > h && !isWord(chars[t - 1])) t--;
-        return { head: chars.slice(0, h), tail: chars.slice(t) };
+        return { hasHead: h > 0, hasTail: t < chars.length };
     }
 
-    const _isBlank = c => c === ' ' || c === '\t' || c === '\u00a0' || c === '\u3000';
-    const _isMdSymbol = c => c === '*' || c === '_' || c === '~' || c === '`';
+    function expandForSelection(raw, start, end, selectedText) {
+        const edge = getEdgePunct(selectedText);
+        let left, right;
+        if (edge.hasHead) {
+            left = expandBlackLeft(raw, start);
+            while (left > 0 && (raw[start - left] === ' ' || raw[start - left] === '\t')) left--;
+        } else {
+            left = expandStrictLeft(raw, start);
+        }
+        if (edge.hasTail) {
+            right = expandBlackRight(raw, end);
+            while (right > 0 && (raw[end + right - 1] === ' ' || raw[end + right - 1] === '\t')) right--;
+        } else {
+            right = expandStrictRight(raw, end);
+        }
+        return { left, right };
+    }
 
-    function expandBlackLeft(raw, from, wantChars = []) {
+    // 🧲 2. 黑磁铁 (宽容)：查笔记本瞬移，并顺手清理标点垃圾，遇【真实文字】或【换行】停
+    function expandBlackLeft(raw, from) {
         const { jumpLeft } = getDecorationNotebook(raw);
         let pos = from;
         let absorbed = 0;
-        let wi = wantChars.length - 1; // 从选区开头的标点里，由右往左逐个核对
-        let lastWasBlank = false;
         while (pos > 0) {
             // 🛡️ 查地图：左脚跟踩到贴纸边界了吗？直接瞬移跨越！
             if (jumpLeft.has(pos)) {
@@ -1254,29 +1273,16 @@ jQuery(() => {
             if (testChar === '\n' || testChar === '\r') break;
             if (/[\p{L}\p{N}]/u.test(testChar)) break;
 
-            if (_isMdSymbol(testChar)) {
-                // 加粗 / 斜体等格式符：页面上看不见，照吸
-            } else if (wi >= 0 && (testChar === wantChars[wi] || (_isBlank(testChar) && _isBlank(wantChars[wi])))) {
-                lastWasBlank = _isBlank(testChar);
-                wi--;
-            } else if (lastWasBlank && _isBlank(testChar)) {
-                // 页面会把连续空格合并成一个，原文多出来的空格一并带上
-            } else {
-                break; // 用户没选中的标点 / 空格：不吸
-            }
-
             absorbed += charLen;
             pos -= charLen;
         }
         return absorbed;
     }
 
-    function expandBlackRight(raw, from, wantChars = []) {
+    function expandBlackRight(raw, from) {
         const { jumpRight } = getDecorationNotebook(raw);
         let pos = from;
         let absorbed = 0;
-        let wi = 0; // 从选区结尾的标点里，由左往右逐个核对
-        let lastWasBlank = false;
         while (pos < raw.length) {
             // 🛡️ 查地图：右脚尖踩到贴纸起点了吗？直接瞬移跨越！
             if (jumpRight.has(pos)) {
@@ -1295,17 +1301,6 @@ jQuery(() => {
 
             if (testChar === '\n' || testChar === '\r') break;
             if (/[\p{L}\p{N}]/u.test(testChar)) break;
-
-            if (_isMdSymbol(testChar)) {
-                // 格式符照吸
-            } else if (wi < wantChars.length && (testChar === wantChars[wi] || (_isBlank(testChar) && _isBlank(wantChars[wi])))) {
-                lastWasBlank = _isBlank(testChar);
-                wi++;
-            } else if (lastWasBlank && _isBlank(testChar)) {
-                // 合并空格兜底
-            } else {
-                break;
-            }
 
             absorbed += charLen;
             pos += charLen;
@@ -1544,9 +1539,8 @@ jQuery(() => {
         const isError = typeof extractObj === 'string';
         const rawResultText = isError ? extractObj : extractObj.text;
 
-        // 🌟 探测这层楼有没有后悔药（chat_id + mesid 双绑，防切换聊天串线）
-        const chatKey = `${getCurrentChatId() || ''}__${mesid}`;
-        const historyArr = (window.nuyoahTimeMachine && window.nuyoahTimeMachine.get(chatKey)) || [];
+        // 🌟 探测这条消息（当前 swipe）有没有后悔药
+        const historyArr = getHistory(getMessageObj(mesid));
         const hasHistory = historyArr.length > 0;
 
 
@@ -2782,7 +2776,7 @@ ${escapeHtml(rawResultText)}</textarea>
                     if (!targetMsg) { window.parent.alert('❌ 系统底层找不到该消息！'); $mask.remove(); return; }
 
                     // 💾 恢复前先把"当前状态"也快照进栈，给用户留反悔余地
-                    pushHistory(chatKey, targetMsg.mes);
+                    pushHistory(targetMsg, targetMsg.mes);
 
                     await applyMessageUpdate(mesid, oldText, $parentDoc.find('#chat').scrollTop());
                     $mask.remove();
@@ -3449,7 +3443,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 }
 
                 // 💾 🌟 历史快照大招：chat_id+mesid 双绑，最多 3 版本，新版插队最前
-                pushHistory(chatKey, currentRaw);
+                pushHistory(targetMsg, currentRaw);
 
                 $mask.remove();
 
