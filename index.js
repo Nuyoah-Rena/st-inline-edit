@@ -718,6 +718,18 @@ jQuery(() => {
 
     // 多候选区分：邻居整段命中优先 → DOM 排位兜底
     function pickCandidate(matches, fullDNA, selLen, ctx) {
+        // 第零层：同一句话的左右邻居（严格贴边，两边都要对上）优先——恰好只有一个候选通过，就是它
+        // 防止被正则隐藏的 tag / 状态栏里的同名词，靠宽松的上下邻居混进候选，再被排位错开一位选中
+        // 没有通过或通过多个时，当这层不存在，完全按下面原有逻辑走
+        if (ctx.left || ctx.right) {
+            const strict = matches.filter(dnaStart => {
+                const okL = !ctx.left || fullDNA.substring(0, dnaStart).endsWith(ctx.left);
+                const okR = !ctx.right || fullDNA.substring(dnaStart + selLen).startsWith(ctx.right);
+                return okL && okR;
+            });
+            if (strict.length === 1) return strict[0];
+        }
+
         // 第一层：邻居法
         const winners = [];
         for (const dnaStart of matches) {
