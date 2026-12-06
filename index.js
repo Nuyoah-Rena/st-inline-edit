@@ -1612,6 +1612,19 @@ ${escapeHtml(rawResultText)}</textarea>
         const $editor = $mask.find('#st-tank-editor');
         const $fullPreview = $mask.find('#tank-full-preview');
 
+        // 📏 编辑框自动长高兜底：浏览器不支持 field-sizing（如 iOS 26.2 之前的 Safari）时，用 scrollHeight 撑高
+        //    支持的浏览器上什么都不做；最高仍受 CSS 的 max-height 限制
+        const supportsFieldSizing = !!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'));
+        function autoGrowEditor() {
+            if (supportsFieldSizing) return;
+            const el = $editor[0];
+            if (!el || el.offsetParent === null) return; // 隐藏时量不到高度，等显示后再算
+            el.style.height = 'auto';
+            el.style.height = el.scrollHeight + 2 + 'px';
+        }
+        $editor.on('input', autoGrowEditor);
+        autoGrowEditor();
+
         // 🔁 替換欄／預覽模式狀態（掛在這裡方便時光機進出時自動折疊與還原）
         let isReplaceBarOpen = false;
         let isPreviewMode = false;
@@ -2781,6 +2794,7 @@ ${escapeHtml(rawResultText)}</textarea>
                 });
 
                 $detailView.find('#tank-restore-btn').on('click', async () => {
+                    if (isMesGenerating(mesid)) { window.parent.alert('⏳ 这层正在生成中，等生成完再恢复，免得被新内容覆盖。'); return; }
                     const proceed = window.parent.confirm(`⚠️ 即将把当前楼层覆盖为此版本（${versionLabel}）！\n\n确认恢复？`);
                     if (!proceed) return;
 
@@ -2883,7 +2897,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     $historyView.find('#tank-history-back').on('click', () => {
                     $historyView.remove();
                     if (isPreviewMode) $fullPreview.show();
-                    else $editor.show();
+                    else { $editor.show(); autoGrowEditor(); }
                     $mask.find('#tank-btn-group').show();
                     $mask.find('#tank-top-actions').show();
                 });
@@ -3159,6 +3173,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             } else {
                 $fullPreview.hide();
                 $editor.show();
+                autoGrowEditor();
             }
             refreshReplaceUI();
         }
@@ -3389,6 +3404,11 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 });
                 selectedSet = newSel;
                 preAllReplaceSnapshot = newSnap;
+                // 「全部替换」开着时又新打出了原词：新词没被选中，按钮就不该再亮着，退回普通状态（已选的保留）
+                if (isAllReplaceActive && currentMatches.some((m, i) => !m.isCode && !selectedSet.has(i))) {
+                    isAllReplaceActive = false;
+                    preAllReplaceSnapshot = null;
+                }
                 if (currentIdx >= currentMatches.length) currentIdx = currentMatches.length > 0 ? 0 : -1;
 
                 $fullPreview.html(res.html);
@@ -3413,6 +3433,12 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
 
                 if (!editorChanged && selectedIndices.length === 0) {
                     $mask.remove();
+                    return;
+                }
+
+                // ⏳ 弹窗开着期间这层开始了流式生成：先不保存，弹窗留着，改的内容不会丢
+                if (isMesGenerating(mesid)) {
+                    window.parent.alert('⏳ 这层正在生成中，等生成完再点确认，免得被新内容覆盖。');
                     return;
                 }
 
