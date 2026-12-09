@@ -461,48 +461,48 @@ jQuery(() => {
         return { str, map };
     }
 
-    // 精確匹配（簡繁嚴格不通用，並阻斷橫跨 HTML 標籤 / Markdown 符號的殘缺匹配）
-    function findReplaceMatches(rawText, query) {
-        const scan = buildReplaceScanMap(rawText);
-        const matches = [];
-        if (!query) return { scan, matches };
+    // 精確匹配（簡繁嚴格不通用，可選是否區分大小寫，並阻斷橫跨 HTML 標籤 / Markdown 符號的殘缺匹配）
+ function findReplaceMatches(rawText, query, caseSensitive = false) {
+     const scan = buildReplaceScanMap(rawText);
+     const matches = [];
+     if (!query) return { scan, matches };
 
-        let pos = 0;
-        const qLen = query.length;
-        while (true) {
-            const idx = scan.str.indexOf(query, pos);
-            if (idx === -1) break;
+     const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'g' : 'gi');
+     let m;
+     while ((m = re.exec(scan.str)) !== null) {
+         const idx = m.index;
+         const mLen = m[0].length;
+         if (mLen === 0) break;
 
-            let safe = true;
-            let isCode = false;
-            for (let k = idx; k < idx + qLen; k++) {
-                const cur = scan.map[k];
-                if (!cur || cur.synthetic) { safe = false; break; }
-                if (cur.inCode) isCode = true;
-                if (k > idx) {
-                    const prev = scan.map[k - 1];
-                    // 檢查字與字之間是否夾了被跳過的標籤/格式符（例如 **這**裡）
-                    if (prev.start !== cur.start && prev.end !== cur.start) {
-                        safe = false; break;
-                    }
-                }
-            }
+         let safe = true;
+         let isCode = false;
+         for (let k = idx; k < idx + mLen; k++) {
+             const cur = scan.map[k];
+             if (!cur || cur.synthetic) { safe = false; break; }
+             if (cur.inCode) isCode = true;
+             if (k > idx) {
+                 const prev = scan.map[k - 1];
+                 // 檢查字與字之間是否夾了被跳過的標籤/格式符（例如 **這**裡）
+                 if (prev.start !== cur.start && prev.end !== cur.start) {
+                     safe = false; break;
+                 }
+             }
+         }
 
-            if (safe) {
-                matches.push({
-                    visStart: idx,
-                    visEnd: idx + qLen,
-                    rawStart: scan.map[idx].start,
-                    rawEnd: scan.map[idx + qLen - 1].end,
-                    isCode
-                });
-                pos = idx + qLen;
-            } else {
-                pos = idx + 1;
-            }
-        }
-        return { scan, matches };
-    }
+         if (safe) {
+             matches.push({
+                 visStart: idx,
+                 visEnd: idx + mLen,
+                 rawStart: scan.map[idx].start,
+                 rawEnd: scan.map[idx + mLen - 1].end,
+                 isCode
+             });
+         } else {
+             re.lastIndex = idx + 1;
+         }
+     }
+     return { scan, matches };
+ }
     
     // HTML 实体解码（包含浏览器黑科技全量覆盖 + 毫秒级性能缓存芯片）
     let _entityDecoder = null;
@@ -1570,10 +1570,11 @@ jQuery(() => {
         const replaceBarUI = isError ? '' : `
             <div id="tank-replace-bar" class="tank-rep-bar">
                 <div class="tank-rep-row">
-                    <input id="tank-rep-find" class="tank-rep-input" type="text" placeholder="原词" autocomplete="off" />
-                    <span class="tank-rep-label">替换为</span>
-                    <input id="tank-rep-with" class="tank-rep-input" type="text" placeholder="留空则是删除" autocomplete="off" />
-                </div>
+                 <button id="tank-rep-case" class="tank-rep-case" type="button" title="区分大小写（默认不区分）">Aa</button>
+                 <input id="tank-rep-find" class="tank-rep-input" type="text" placeholder="原词" autocomplete="off" />
+                 <span class="tank-rep-label">替换为</span>
+                 <input id="tank-rep-with" class="tank-rep-input" type="text" placeholder="留空则是删除" autocomplete="off" />
+             </div>
                 <div id="tank-rep-controls" class="tank-rep-controls" style="display:none;">
                     <button id="tank-rep-fraction" class="tank-rep-fraction" type="button" title="点击切换全文预览 / 划词编辑框">0/0</button>
                     <div class="tank-rep-nav">
@@ -2916,11 +2917,13 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         let currentIdx = -1;
         let selectedSet = new Set();
         let isAllReplaceActive = false;
+        let isCaseSensitive = false;
         let preAllReplaceSnapshot = null;
-        let lastDraftFull = isError ? '' : rawText; 
+        let lastDraftFull = isError ? '' : rawText;
 
         const $replaceBtn = $mask.find('#tank-replace-btn');
         const $replaceBar = $mask.find('#tank-replace-bar');
+        const $repCase = $mask.find('#tank-rep-case');
         const $repFind = $mask.find('#tank-rep-find');
         const $repWith = $mask.find('#tank-rep-with');
         const $repControls = $mask.find('#tank-rep-controls');
@@ -2944,8 +2947,8 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         }
 
         // 將「渲染後 DOM 命中」與「原文安全座標」做單調上下文對齊，100% 防正則增刪造成替換錯位
-        function buildRenderedReplacePreview(fullText, query) {
-            const rawRes = findReplaceMatches(fullText, query);
+        function buildRenderedReplacePreview(fullText, query, caseSensitive = false) {
+         const rawRes = findReplaceMatches(fullText, query, caseSensitive);
             const rawMatches = rawRes.matches;
             const visStr = rawRes.scan.str;
 
@@ -2973,27 +2976,28 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 domFull += val;
             }
 
-            const domHits = [];
-            const qLen = query.length;
-            for (let ni = 0; ni < tNodes.length; ni++) {
-                const item = tNodes[ni];
-                let pos = 0;
-                while (true) {
-                    const idx = item.text.indexOf(query, pos);
-                    if (idx === -1) break;
-                    const gStart = item.globalStart + idx;
-                    const gEnd = gStart + qLen;
-                    domHits.push({
-                        nodeIdx: ni,
-                        localStart: idx,
-                        localEnd: idx + qLen,
-                        inCodeTag: item.inCodeTag,
-                        dnaBefore: getDOMDNA(domFull.slice(Math.max(0, gStart - 24), gStart)).slice(-12),
-                        dnaAfter: getDOMDNA(domFull.slice(gEnd, Math.min(domFull.length, gEnd + 24))).slice(0, 12)
-                    });
-                    pos = idx + qLen;
-                }
-            }
+const domHits = [];
+         const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'g' : 'gi');
+         for (let ni = 0; ni < tNodes.length; ni++) {
+             const item = tNodes[ni];
+             re.lastIndex = 0;
+             let m;
+             while ((m = re.exec(item.text)) !== null) {
+                 const idx = m.index;
+                 const mLen = m[0].length;
+                 if (mLen === 0) break;
+                 const gStart = item.globalStart + idx;
+                 const gEnd = gStart + mLen;
+                 domHits.push({
+                     nodeIdx: ni,
+                     localStart: idx,
+                     localEnd: idx + mLen,
+                     inCodeTag: item.inCodeTag,
+                     dnaBefore: getDOMDNA(domFull.slice(Math.max(0, gStart - 24), gStart)).slice(-12),
+                     dnaAfter: getDOMDNA(domFull.slice(gEnd, Math.min(domFull.length, gEnd + 24))).slice(0, 12)
+                 });
+             }
+         }
 
             if (!domHits.length) {
                 return { html: tempDiv.innerHTML, matches: [] };
@@ -3091,7 +3095,9 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     span.className = h.isCode ? 'tank-rep-hit is-code' : 'tank-rep-hit';
                     span.dataset.idx = String(h.matchIdx);
                     if (h.isCode) span.title = '代码块内：需手动点击';
-                    span.textContent = text.slice(h.localStart, h.localEnd);
+                    const origText = text.slice(h.localStart, h.localEnd);
+                 span.dataset.orig = origText;
+                 span.textContent = origText;
                     frag.appendChild(span);
                     cur = h.localEnd;
                 }
@@ -3153,7 +3159,8 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 sp.classList.toggle('is-selected', isSel);
                 sp.classList.toggle('is-current', !isSel && i === currentIdx);
                 sp.classList.toggle('is-del', isSel && repVal === '');
-                sp.textContent = isSel ? (repVal === '' ? q : repVal) : q;
+                const orig = sp.dataset.orig ?? q;
+             sp.textContent = isSel ? (repVal === '' ? orig : repVal) : orig;
             }
             if (shouldScroll && currentIdx >= 0) scrollToMatch(currentIdx);
         }
@@ -3206,7 +3213,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
          }
 
             const { fullText } = buildDraftFullText();
-            const res = buildRenderedReplacePreview(fullText, q);
+            const res = buildRenderedReplacePreview(fullText, q, isCaseSensitive);
             currentMatches = res.matches;
 
             if (resetSelection) {
@@ -3252,9 +3259,17 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
             $repFind.on('input', () => { if (!isFindComposing) runReplaceSearch(true); });
 
             // 修改「替換為」時，已標紅的預覽字即時刷新
-            $repWith.on('input', () => {
-                if (currentMatches.length > 0) refreshPreviewHighlights(false);
-            });
+         $repWith.on('input', () => {
+             if (currentMatches.length > 0) refreshPreviewHighlights(false);
+         });
+
+         // Aa 大小寫開關（默認不區分；點亮字變綠為嚴格區分大小寫）
+         $repCase.on('click', (e) => {
+             e.stopPropagation();
+             isCaseSensitive = !isCaseSensitive;
+             $repCase.toggleClass('is-active', isCaseSensitive);
+             if ($repFind.val()) runReplaceSearch(true);
+         });
 
             // 點擊分數：切換 全文預覽框 ↔ 劃詞編輯框（進全文預覽永遠跳到第 1 條）
             $repFraction.on('click', (e) => {
@@ -3403,7 +3418,7 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                 const oldSelKeys = mapKeySet(selectedSet);
                 const oldSnapKeys = preAllReplaceSnapshot ? mapKeySet(preAllReplaceSnapshot) : null;
 
-                const res = buildRenderedReplacePreview(fullText, $repFind.val());
+                const res = buildRenderedReplacePreview(fullText, $repFind.val(), isCaseSensitive);
                 currentMatches = res.matches;
 
                 const newSel = new Set();
@@ -3541,18 +3556,44 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
                     align-items: center;
                     gap: 6px;
                 }
-                .tank-rep-input {
-                    flex: 1;
-                    min-width: 0;
-                    background: var(--SmartThemeBlurTintColor);
-                    color: var(--SmartThemeBodyColor);
-                    border: 1px solid var(--SmartThemeBorderColor);
-                    border-radius: 7px;
-                    padding: 6px 8px;
-                    font-size: 13px;
-                    outline: none;
-                    font-family: inherit;
-                }
+                .tank-rep-case {
+                 flex: 0 0 auto;
+                 width: 32px;
+                 height: 32px;
+                 box-sizing: border-box;
+                 margin: 0;
+                 padding: 0;
+                 display: inline-flex;
+                 align-items: center;
+                 justify-content: center;
+                 background: transparent;
+                 border: 1px solid var(--SmartThemeBorderColor);
+                 border-radius: 7px;
+                 color: color-mix(in srgb, var(--SmartThemeBodyColor) 50%, transparent);
+                 font-size: 12.5px;
+                 font-weight: 600;
+                 cursor: pointer;
+                 font-family: inherit;
+                 transition: color 0.15s;
+             }
+             .tank-rep-case.is-active {
+                 color: #22c55e;
+             }
+             .tank-rep-input {
+                 flex: 1;
+                 min-width: 0;
+                 height: 32px;
+                 box-sizing: border-box;
+                 margin: 0;
+                 background: var(--SmartThemeBlurTintColor);
+                 color: var(--SmartThemeBodyColor);
+                 border: 1px solid var(--SmartThemeBorderColor);
+                 border-radius: 7px;
+                 padding: 0 8px;
+                 font-size: 13px;
+                 outline: none;
+                 font-family: inherit;
+             }
                 .tank-rep-input:focus { border-color: var(--SmartThemeEmColor); }
                 .tank-rep-label {
                     flex: 0 0 auto;
