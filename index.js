@@ -3189,17 +3189,21 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         function runReplaceSearch(resetSelection = true) {
             const q = $repFind.val();
             if (!q) {
-                currentMatches = [];
-                currentIdx = -1;
-                selectedSet.clear();
-                isAllReplaceActive = false;
-                preAllReplaceSnapshot = null;
-                $fullPreview.empty();
-                $repControls.hide();
-                if (isPreviewMode) setPreviewMode(false);
-                updateConfirmLabel();
-                return;
-            }
+             currentMatches = [];
+             currentIdx = -1;
+             selectedSet.clear();
+             isAllReplaceActive = false;
+             preAllReplaceSnapshot = null;
+             $repControls.hide();
+             if (isPreviewMode) {
+                 const { fullText } = buildDraftFullText();
+                 $fullPreview.html(renderMessageHtml(fullText, mesid));
+             } else {
+                 $fullPreview.empty();
+             }
+             updateConfirmLabel();
+             return;
+         }
 
             const { fullText } = buildDraftFullText();
             const res = buildRenderedReplacePreview(fullText, q);
@@ -3221,18 +3225,25 @@ foldReplaceBar(); // 進歷史自動折疊替換欄（保留標紅與輸入）
         }
 
         if (!isError) {
-            // 展開 / 折疊替換欄（折疊時切回選詞編輯框，並保留所有已標紅項目到點確認）
-            $replaceBtn.on('click', (e) => {
-                e.stopPropagation();
-                isReplaceBarOpen = !isReplaceBarOpen;
-                $replaceBar.toggleClass('is-open', isReplaceBarOpen);
-                $replaceBtn.toggleClass('is-active', isReplaceBarOpen);
-                if (!isReplaceBarOpen && isPreviewMode) {
-                    setPreviewMode(false);
-                } else if (isReplaceBarOpen && !$repFind.val()) {
-                    setTimeout(() => $repFind.focus(), 50);
-                }
-            });
+            // 展開 / 折疊替換欄（展開直接進全文預覽；折疊切回選詞編輯框，並保留所有已標紅項目到點確認）
+         $replaceBtn.on('click', (e) => {
+             e.stopPropagation();
+             isReplaceBarOpen = !isReplaceBarOpen;
+             $replaceBar.toggleClass('is-open', isReplaceBarOpen);
+             $replaceBtn.toggleClass('is-active', isReplaceBarOpen);
+             if (!isReplaceBarOpen) {
+                 if (isPreviewMode) setPreviewMode(false);
+             } else {
+                 if (!$repFind.val()) {
+                     const { fullText } = buildDraftFullText();
+                     $fullPreview.html(renderMessageHtml(fullText, mesid));
+                     setPreviewMode(true, false);
+                     setTimeout(() => $repFind.focus(), 50);
+                 } else {
+                     setPreviewMode(true, false);
+                 }
+             }
+         });
 
             // 繁體輸入法（IME）防抖：選字完成再搜
             let isFindComposing = false;
